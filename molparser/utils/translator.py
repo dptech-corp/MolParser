@@ -347,6 +347,15 @@ class Translator:
         return descriptions
 
     @classmethod
+    def has_unparsed_repeat_label(cls, groups: str) -> bool:
+        if Tokens.sgroup_start not in groups or Tokens.atom_start not in groups:
+            return False
+        outer = re.sub(r"<s>.*?</s>", "", groups, flags=re.DOTALL)
+        return Tokens.sgroup_start in outer and any(
+            not cls.parse_groups(record) for record in re.findall(r"<a>.*?</a>", outer, re.DOTALL)
+        )
+
+    @classmethod
     def parse_group(
         cls, group: str
     ) -> Optional[Tuple[tuple[int, ...], Dict[TextType, str]]]:
@@ -583,7 +592,7 @@ class Translator:
             and not desc.is_circle
             and not desc.is_dummy
         ]
-        if len(atom_group_ids) != len(set(atom_group_ids)):
+        if len(atom_group_ids) != len(set(atom_group_ids)) or cls.has_unparsed_repeat_label(groups):
             # Consuming one label by atom ID would also remove its siblings.
             # Preserve ambiguous atom annotations before either expansion pass.
             return TranslatedMolecule(
@@ -704,7 +713,7 @@ class Translator:
 
             consumed_atom_groups: set[int] = set()
             preserve_dummy_groups = False
-            has_markush_extensions = any(
+            has_markush_extensions = "<r><c>" in groups or any(
                 token in groups
                 for token in (
                     Tokens.substruct_start,
@@ -801,6 +810,12 @@ class Translator:
                 if src_smi is not None:
                     src_mol_check = chem_utils.parse_smiles(src_smi)
                     if src_mol_check and src_mol_check.GetNumAtoms() == 1:
+                        # Keep a residual arm label when its abbreviation requires a single port.
+                        if Tokens.sgroup_start in groups and lookup_symbol not in PERIODIC_TABLE and (
+                            atom.GetDegree() != 1 or not chem_utils.is_single_bond(atom.GetBonds()[0])
+                        ):
+                            is_markush = True
+                            continue
                         chem_utils.alter_atom(atom, smiles=src_smi)
                         consumed_atom_groups.add(int(desc.id))
                         continue
