@@ -139,7 +139,7 @@ def get_mol(smi: str) -> Chem.rdchem.Mol:
 
 _PRESERVED_RECORD_PATTERN = re.compile(
     r"<s>.*?</s>|<g>.*?</g>|<r><v>\d+:.+?</r>|<v>.*?</v>|"
-    r"<c>.*?</c>|<x>.*?</x>",
+    r"<r><c>\d+:.*?</r>|<c>.*?</c>|<x>.*?</x>",
     re.DOTALL,
 )
 _PORT_PAIR_PATTERN = re.compile(r"\[(?P<left>\d+):(?P<right>\d+)\]")
@@ -177,7 +177,7 @@ def _preserved_records(
             record = _PORT_PAIR_PATTERN.sub(lambda pair: remap_pair(pair, ordered=True), record)
         elif record.startswith("<g>"):
             record = _PORT_PAIR_PATTERN.sub(remap_pair, record)
-        elif record.startswith("<c>") and atom_index_map is not None:
+        elif record.startswith(("<c>", "<r><c>")) and atom_index_map is not None:
             indexed = _ATOM_RECORD_INDEX_PATTERN.search(record)
             old_index = int(indexed.group("index")) if indexed is not None else -1
             if old_index not in atom_index_map:
@@ -394,6 +394,12 @@ def remap_groups(
             new_inds: list[int] = []
             for old_ind in old_inds:
                 new_ring_idx = ring_map.get(old_ind)
+                if len(old_inds) > 1:
+                    if old_ind >= len(ring_info) or new_ring_idx is None:
+                        raise UnmappableAnnotationError("Cannot identify every candidate ring")
+                    mapped = {old_to_output.get(i) for i in ring_info[old_ind]}
+                    if mapped != new_ring_sets[new_ring_idx]:
+                        raise UnmappableAnnotationError("Cannot identify every candidate ring")
                 if new_ring_idx is None:
                     new_inds = []
                     break

@@ -43,7 +43,7 @@ class _UnexpandableRepeat(ValueError):
     """A valid repeat annotation whose physical topology is under-specified."""
 
 _PRECOMPAT_RECORD_PATTERN = re.compile(
-    r"<s>.*?</s>|<g>.*?</g>|<r><v>\d+:.+?</r>|<v>.*?</v>|<x>.*?</x>",
+    r"<s>.*?</s>|<g>.*?</g>|<r><v>\d+:.+?</r>|<v>.*?</v>|<x>.*?</x>|<r><c>\d+:.*?</r>",
     re.DOTALL,
 )
 _SUBSTRUCT_RECORD_PATTERN = re.compile(r"^<s>(?P<body>.*)</s>$", re.DOTALL)
@@ -1094,6 +1094,19 @@ def _expand_pendant_group(
         fragments = _resolve_group_smiles(desc, definitions)
         # A later definition must still bind all copies of this arm together.
         fixed_chain = _is_carbon_chain_repeat(desc) and desc.multiple is not None
+        atom = mol.GetAtomWithIdx(int(desc.id))
+        if fixed_chain:
+            if not _is_safe_carbon_chain_repeat_target(atom):
+                return mol, groups
+        else:
+            if atom.GetAtomicNum() == 0 and (
+                atom.GetDegree() != 1 or atom.GetBonds()[0].GetBondType() != Chem.BondType.SINGLE
+            ):
+                return mol, groups
+            if desc.multiple:
+                anchor = atom.GetNeighbors()[0] if atom.GetAtomicNum() == 0 else atom
+                if mol.GetRingInfo().NumAtomRings(anchor.GetIdx()) != 1:
+                    return mol, groups
         if count > 1 and (len(fragments) > 1 or (not fragments and not fixed_chain)):
             return mol, groups
     editable.UpdatePropertyCache(strict=False)
@@ -1136,13 +1149,22 @@ def _restore_compact_stereo(mol: Chem.Mol, smiles: str) -> bool:
     if restored_directions and not _has_conflicting_double_bond_directions(mol):
         Chem.SetBondStereoFromDirections(mol)
 
-    restored_chirality = False
     for source, atom in zip(raw.GetAtoms(), mol.GetAtoms()):
         tag = source.GetChiralTag()
         if tag != Chem.ChiralType.CHI_UNSPECIFIED and atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
             atom.SetChiralTag(tag)
-            restored_chirality = True
-    return restored_directions or restored_chirality
+    # An explicit direction with no defined alkene would vanish on serialization.
+    if _has_conflicting_double_bond_directions(mol) or any(
+        bond.GetBondDir() in (Chem.BondDir.ENDUPRIGHT, Chem.BondDir.ENDDOWNRIGHT)
+        and not any(
+            adj.GetBondType() == Chem.BondType.DOUBLE and len(adj.GetStereoAtoms()) == 2
+            for atom in (bond.GetBeginAtom(), bond.GetEndAtom())
+            for adj in atom.GetBonds()
+        )
+        for bond in mol.GetBonds()
+    ):
+        raise _UnexpandableRepeat("Repeat annotation cannot be expanded unambiguously")
+    return True
 
 
 def _port_direction(bond: Chem.Bond, start: int) -> Chem.BondDir:
@@ -1842,12 +1864,21 @@ def _substitute_markush_outputs(
         raise ValueError(f"Invalid E-SMILES caption: {caption}")
 
     mol, groups, ext = parsed
+    if Translator.has_unparsed_repeat_label(groups):
+        if repeat_policy == "strict":
+            raise ValueError("Cannot interpret atom label in repeat annotation")
+        return [raw_caption]
     input_groups = groups
     ext = _substitute_sgroup_counts(ext, definitions)
     groups = Translator.repair_atom_group_indices(mol, groups, error_msg=error_msg)
-    restored_stereo = bool(_top_level_local_sgroup_matches(groups)) and _restore_compact_stereo(
-        mol, raw_caption.split(Tokens.separator, 1)[0]
-    )
+    try:
+        preserve_stereo = bool(_top_level_local_sgroup_matches(groups)) and _restore_compact_stereo(
+            mol, raw_caption.split(Tokens.separator, 1)[0]
+        )
+    except _UnexpandableRepeat:
+        if repeat_policy == "strict":
+            raise
+        return [raw_caption]
     if allow_physical_repeats and repeat_policy != "preserve" and not ext and terminal_policy == "preserve":
         mol, groups = _expand_pendant_group(mol, groups, definitions, max_outputs)
     source_rings = mol.GetRingInfo().AtomRings()
@@ -2002,7 +2033,7 @@ def _substitute_markush_outputs(
             max_outputs=max_outputs,
             has_unresolved_groups=bool(unresolved_group_records),
         )
-    preserve_compact_stereo = restored_stereo and bool(_top_level_local_sgroup_matches(groups))
+    preserve_compact_stereo = preserve_stereo and bool(_top_level_local_sgroup_matches(groups))
     if (
         preserve_compact_stereo
         and groups == input_groups
