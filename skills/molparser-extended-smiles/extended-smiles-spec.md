@@ -256,9 +256,9 @@ that plain SMILES and current CXSMILES conversion do not encode.
 
 The current token set does not encode:
 
-- coordination or dative-bond semantics beyond the representational scope of standard SMILES (e.g., metal complexes);
+- delocalized ring-face coordination and metallocene planar chirality;
 - electron-transfer arrows;
-- uncertain bond styles;
+- conditional bond orders and dependencies between optional edges;
 - uncertain chirality, including axial chirality whose absolute configuration is not a definite `Ra` or `Sa`.
 
 Preserve the encodable backbone, do not invent tokens, and report unencoded chemistry explicitly.
@@ -279,3 +279,21 @@ Preserve the encodable backbone, do not invent tokens, and report unencoded chem
 - SRU repetition uses `|Sg:n|` or an explicit count such as `|Sg:20|`;
 - supported retained `<g>`, `<v>`, and atom/ring indexes are remapped after canonicalization or substitution; if an endpoint is removed and cannot be remapped, best-effort mode preserves the original branch instead of silently changing the annotated scope.
 - an unnamed virtualArc uses an empty name field, `<v>0::[START:END]</v>`;
+
+## 8. Image annotation conventions
+
+Use the source drawing to resolve disagreements between GT and predictions. Keep all substantially complete structures and counterions. Check whether a line at the image boundary ends at a terminal carbon or continues beyond the crop. Record any representation loss; exclude an image if essential connectivity cannot be recovered.
+
+- Expand explicit backbone fragments such as –NHCOCH₂– and keep printed terminal abbreviations such as OMOM, OTES and Ph whole. In NHR, label R on its own dummy. Use a colour `<id>` for a graphical substituent; background shading and atom numbers do not define substituents.
+- Trace wedges from their narrow ends, including at bridgeheads. Interpret bold bonds in the context of the projection. Preserve image-supported relative chirality and alkene geometry when distinct labelled groups both use `*`.
+- For rooted-at-atom-0 output, choose the intended root and remap all affected indices and stereo to the final traversal. For example, `[OH]*<sep><a>1:R'</a>` can become `*O<sep><a>0:R'</a>`. Check charges, isotopes, radicals and explicit H before simplifying bracketed atoms.
+- Validate and redraw the raw annotation before expanding abbreviations or repeats. Compare components, group ownership and stereo to the source drawing.
+
+### Coordination and dashed rings
+
+| Image feature | Annotation decision |
+|---|---|
+| Localized donor–metal bond | Point the RDKit dative bond from donor to metal, e.g. `N->[Cu+]` or carbon-bound CO in `[O+]#[C-]->[Ru]`. Count each chelate donor, counterion and charge. Preserve drawn σ and metal–metal bonds. Encode each bridging ligand once, connected to both metals. |
+| Delocalized ring-face contact | Retain the metal and each complete substituted ligand. Neutral ferrocene is `[Fe+2].[cH-]1cccc1.[cH-]1cccc1<sep>` in the disconnected approximation. Record the missing η⁵ contacts and any depicted planar chirality. For `P(tBu)₂`, retain one P bonded to two tBu labels. |
+| Optional ring edge | Use one `~` per edge that may be present or absent, including the closure. A fully optional six-membered ring has six: `C1~C~C~C~C~C~1<sep>`. In `c12~C~C~C~C~c1[nH]cc2<sep>` the five outer edges are optional and the fused edge stays aromatic. Check both endpoints with `molparser.utils.chem_utils.parse_smiles`. The base graph retains the optional edge; record conditional bond order or correlated presence separately. |
+| Ring carrying an unlocalized substituent | Encode optional edges and substituent scope independently. One R spanning two candidate rings uses both ring indices, e.g. `<r>0,1:R[4]</r>`. Read dashed wedges as stereo, open termini as attachment points, and ring-centroid contacts as coordination. Ignore hydrogen bonds when building connectivity. |
