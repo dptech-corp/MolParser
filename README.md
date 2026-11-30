@@ -302,7 +302,8 @@ Huggingface Homepage: [UniParser/molparser](https://huggingface.co/collections/U
 
 - [Uni-Parser](https://arxiv.org/abs/2512.15098) — agent-oriented scientific document parsing with the latest MolParser. [Demo](https://uniparser.dp.tech/)
 - [MolParser](https://arxiv.org/abs/2411.11098) — end-to-end molecular recognition. [Demo](https://ocsr.dp.tech/)
-- [MolDetv2 weights](https://huggingface.co/UniParser/MolDetv2) — lightweight molecule detector. [Demo](https://huggingface.co/spaces/AI4Industry/MolDet)
+- [MolDetv2 weights](https://huggingface.co/UniParser/MolDetv2) — open source lightweight molecule detector series. [Demo](https://huggingface.co/spaces/AI4Industry/MolDet)
+- [MolParser-Mobile-V2 OSS weight](https://huggingface.co/UniParser/MolParser-Mobile-V2) - open source lightweight end-to-end OCSR model. [Demo](https://huggingface.co/spaces/AI4Industry/molparser-mobile)
 
 ## Citation
 
