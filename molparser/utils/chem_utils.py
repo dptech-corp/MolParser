@@ -20,8 +20,36 @@ def parse_smiles(smiles: str, *, sanitize: bool = True) -> Chem.rdchem.Mol | Non
     params = Chem.SmilesParserParams()
     params.removeHs = False
     params.parseName = False
-    params.sanitize = sanitize
-    return Chem.MolFromSmiles(str(smiles), params)
+    text = str(smiles)
+    # RDKit can read a '~' beside a ring number as a single or aromatic bond.
+    # Restore it before sanitization assigns valence, radicals and stereo.
+    base = text.split(maxsplit=1)[0] if "~" in text else ""
+    ring_query = bool(base and re.search(r"~[0-9%]", base))
+    params.sanitize = sanitize and not ring_query
+    mol = Chem.MolFromSmiles(text, params)
+    if mol is None or not ring_query:
+        return mol
+
+    # SMARTS supplies the written bond endpoints only. Keep the SMILES atoms
+    # (including explicit H), their order, and the caller's sanitization mode.
+    query = Chem.MolFromSmarts(base)
+    if query is None or query.GetNumAtoms() != mol.GetNumAtoms():
+        return None
+    editable = Chem.RWMol(mol)
+    for source in query.GetBonds():
+        if source.GetBondType() == Chem.BondType.UNSPECIFIED:
+            bond = editable.GetBondBetweenAtoms(source.GetBeginAtomIdx(), source.GetEndAtomIdx())
+            if bond is None:
+                return None
+            if bond.GetBondType() != Chem.BondType.UNSPECIFIED:
+                editable.ReplaceBond(bond.GetIdx(), Chem.BondFromSmarts("~"), preserveProps=True)
+    mol = editable.GetMol()
+    if sanitize:
+        if Chem.SanitizeMol(mol, catchErrors=True) != Chem.SanitizeFlags.SANITIZE_NONE:
+            return None
+        Chem.SetBondStereoFromDirections(mol)
+        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+    return mol
 
 
 def normalize_ionic_smiles(smiles: str) -> str:

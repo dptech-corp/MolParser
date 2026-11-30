@@ -27,6 +27,8 @@ Use this skill when reading, writing, validating, normalizing, or rendering MolP
 4. Keep indexes zero-based. Atom indexes and ring indexes are separate namespaces.
 5. Return the E-SMILES first; add only concise notes for unsupported chemistry or ambiguity.
 
+For image annotation or review, use the [image annotation conventions](extended-smiles-spec.md#8-image-annotation-conventions) to check the raw E-SMILES against the source drawing.
+
 ## Normalization And Substitution
 
 Use `postprocess_caption` to convert E-SMILES to SMILES with abbreviation
