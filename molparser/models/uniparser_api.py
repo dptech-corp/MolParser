@@ -47,9 +47,9 @@ def _base_url():
 def _post(key, path, fields, *, form=False, timeout=30):
     body = urlencode(fields) if form else json.dumps(fields)
     request = Request(_base_url() + path, data=body.encode(), headers={
-        "X-API-Key": key,
         "Content-Type": "application/x-www-form-urlencoded" if form else "application/json",
     })
+    request.add_unredirected_header("X-API-Key", key)
     try:
         with urlopen(request, timeout=timeout, context=_ssl_context()) as response:
             reply = json.load(response)
