@@ -65,7 +65,7 @@ def _kind_from_path(path: Path) -> str:
 def to_rgb(image: Image.Image) -> Image.Image:
     has_alpha = "A" in image.getbands() or "a" in image.getbands() or "transparency" in image.info
     if has_alpha:
-        rgba = image.convert("RGBA")
+        rgba = (image.convert("LA") if image.mode == "La" else image).convert("RGBA")
         background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
         return Image.alpha_composite(background, rgba).convert("RGB")
     return image if image.mode == "RGB" else image.convert("RGB")

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 from random import uniform
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from .io import to_rgb
@@ -37,7 +37,11 @@ def _ssl_context():
 
 
 def _base_url():
-    return (os.environ.get("UNIPARSER_BASE_URL") or _HOST).rstrip("/")
+    url = (os.environ.get("UNIPARSER_BASE_URL") or _HOST).strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("UNIPARSER_BASE_URL must be a valid https:// URL")
+    return url
 
 
 def _post(key, path, fields, *, form=False, timeout=30):
@@ -230,10 +234,6 @@ def recognize(images, key, workers):
                         captions[index] = future.result()
                     except Exception as exc:
                         errors[index] = exc
-                        if isinstance(exc, HTTPError) and exc.code in (401, 403):
-                            cancel.set()
-                        elif isinstance(getattr(exc, "reason", exc), _CONNECT_ERRORS):
-                            cancel.set()
                 if not errors:
                     for _ in done:
                         submit_next()
