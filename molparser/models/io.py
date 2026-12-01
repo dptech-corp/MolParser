@@ -62,6 +62,15 @@ def _kind_from_path(path: Path) -> str:
     raise ValueError(f"Unsupported input suffix: {path.suffix}")
 
 
+def to_rgb(image: Image.Image) -> Image.Image:
+    has_alpha = "A" in image.getbands() or "a" in image.getbands() or "transparency" in image.info
+    if has_alpha:
+        rgba = (image.convert("LA") if image.mode == "La" else image).convert("RGBA")
+        background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return Image.alpha_composite(background, rgba).convert("RGB")
+    return image if image.mode == "RGB" else image.convert("RGB")
+
+
 def normalize_inputs(inputs) -> list[ParserInput]:
     if isinstance(inputs, (list, tuple)):
         items: Iterable = inputs
@@ -71,7 +80,7 @@ def normalize_inputs(inputs) -> list[ParserInput]:
     normalized: list[ParserInput] = []
     for item in items:
         if isinstance(item, Image.Image):
-            normalized.append(ParserInput(kind="image", source="PIL.Image", image=item.convert("RGB")))
+            normalized.append(ParserInput(kind="image", source="PIL.Image", image=to_rgb(item)))
             continue
         if isinstance(item, (str, Path)):
             raw = str(item)
@@ -84,10 +93,12 @@ def normalize_inputs(inputs) -> list[ParserInput]:
 
 def load_image(item: ParserInput) -> Image.Image:
     if item.image is not None:
-        return item.image.convert("RGB")
+        return to_rgb(item.image)
     if item.path is None:
         raise ValueError("Image input has no image or path.")
-    return Image.open(item.path).convert("RGB")
+    with Image.open(item.path) as opened:
+        rgb = to_rgb(opened)
+        return rgb.copy() if rgb is opened else rgb
 
 
 def render_pdf(path: str | Path, *, dpi: int = 300, pages: Iterable[int] | None = None) -> list[RenderedPage]:
@@ -100,6 +111,6 @@ def render_pdf(path: str | Path, *, dpi: int = 300, pages: Iterable[int] | None 
     page_indexes = list(pages) if pages is not None else list(range(len(document)))
     scale = float(dpi) / 72.0
     return [
-        RenderedPage(page_index=page_index, image=document[page_index].render(scale=scale).to_pil().convert("RGB"))
+        RenderedPage(page_index=page_index, image=to_rgb(document[page_index].render(scale=scale).to_pil()))
         for page_index in page_indexes
     ]

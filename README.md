@@ -349,11 +349,16 @@ For stronger recognition, switch to the latest commercial MolParser served by Un
 
 ```python
 import os
-from molparser import MolParser
+from molparser import MolParser, UniParserBatchError
 
 parser = MolParser(uniparser_key=os.environ["UNIPARSER_API_KEY"])
-results = parser.parse(["crop1.png", "crop2.png"], rec_only=True)
+try:
+    results = parser.parse(["crop1.png", "crop2.png"], rec_only=True)
+except UniParserBatchError as exc:
+    results = exc.partial_results  # already-completed results; exc.crop_locations maps failed crops
 ```
+
+With `rec_only=False` (the default) or PDF inputs, detection still runs locally via MolDet before sending molecule crops to Uni-Parser.
 
 For commercial use, we also recommend **Uni-Parser**, a professional chemical PDF parsing framework that integrates a more powerful version of MolParser for high-precision molecular structure recognition. It supports both **PDF document parsing** and **molecular image snippets (snips)** as direct inputs.
 
