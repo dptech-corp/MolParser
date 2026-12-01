@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .io import load_image, normalize_inputs, render_pdf
+from .uniparser_api import UniParserBatchError
 from .runtime import resolve_model
 from ..utils import postprocess_caption
 
@@ -149,7 +150,11 @@ class MolParser:
             if image_records:
                 results.extend(self._parse_image_batch(image_records, rec_only=rec_only))
             if pdf_records:
-                results.extend(self._parse_pdf_batch(pdf_records, pages=pages))
+                try:
+                    results.extend(self._parse_pdf_batch(pdf_records, pages=pages))
+                except UniParserBatchError as exc:
+                    exc.partial_results = sorted(results + exc.partial_results, key=lambda r: r.input_index)
+                    raise
             return sorted(results, key=lambda result: result.input_index)
 
     def parse_image(
@@ -360,9 +365,16 @@ class MolParser:
     ) -> list[MolParserResult]:
         if not images:
             return []
-        raws = self._recognize(images)
+        batch_error = None
+        try:
+            raws = self._recognize(images)
+        except UniParserBatchError as exc:
+            batch_error = exc
+            raws = exc.captions
         results: list[MolParserResult] = []
         for raw, source, input_index, page_index, bbox, confidence in zip(raws, sources, input_indexes, page_indexes, bboxes, confidences):
+            if batch_error is not None and not raw:
+                continue
             post = postprocess_caption(raw)
             results.append(
                 MolParserResult(
@@ -381,6 +393,9 @@ class MolParser:
                     groups=post.get("groups", ""),
                 )
             )
+        if batch_error is not None:
+            batch_error.partial_results = results
+            raise batch_error
         return results
 
 

@@ -88,8 +88,22 @@ def _recognize_crop(image, key, token):
     raise TimeoutError("Timed out waiting for molecule recognition")
 
 
+class UniParserBatchError(RuntimeError):
+    """A crop batch failed. parse() attaches successful MolParserResult objects."""
+
+    def __init__(self, captions, tokens, errors):
+        index = next(iter(errors))
+        super().__init__(f"Uni-Parser crop {index}, token {tokens[index]}: {errors[index]}")
+        self.captions = captions
+        self.tokens = tokens
+        self.errors = errors
+        self.partial_results = []
+
+
 def recognize(images, key, workers):
     captions = [""] * len(images)
+    tokens = {}
+    errors = {}
     remaining = iter(enumerate(images))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {}
@@ -99,18 +113,22 @@ def recognize(images, key, workers):
             if entry is not None:
                 index, image = entry
                 token = uuid.uuid4().hex
-                pending[pool.submit(_recognize_crop, image, key, token)] = (index, token)
+                tokens[index] = token
+                pending[pool.submit(_recognize_crop, image, key, token)] = index
 
         for _ in range(min(workers, len(images))):
             submit_next()
         while pending:
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in done:
-                index, token = pending.pop(future)
+                index = pending.pop(future)
                 try:
                     captions[index] = future.result()
                 except Exception as exc:
-                    raise RuntimeError(f"Uni-Parser crop {index}, token {token}: {exc}") from exc
-            for _ in done:
-                submit_next()
+                    errors[index] = exc
+            if not errors:
+                for _ in done:
+                    submit_next()
+    if errors:
+        raise UniParserBatchError(captions, tokens, errors) from next(iter(errors.values()))
     return captions
