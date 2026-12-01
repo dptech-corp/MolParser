@@ -105,7 +105,15 @@ class MolParserResult:
 
 
 class MolParser:
-    def __init__(self, config: MolParserConfig | str | Path | None = None, **overrides):
+    def __init__(self, config: MolParserConfig | str | Path | None = None, *,
+                 uniparser_key: str | None = None, uniparser_workers: int = 8, **overrides):
+        if uniparser_key is not None:
+            if not uniparser_key.strip():
+                raise ValueError("uniparser_key must be non-empty")
+            if not isinstance(uniparser_workers, int) or uniparser_workers < 1:
+                raise ValueError("uniparser_workers must be a positive integer")
+        self._uniparser_key = uniparser_key
+        self._uniparser_workers = uniparser_workers
         if config is None:
             self.config = MolParserConfig.from_default(**overrides)
         elif isinstance(config, (str, Path)):
@@ -191,6 +199,11 @@ class MolParser:
             self.config.padding_px = old_padding
 
     def _recognize(self, images: list[Any]) -> list[str]:
+        if self._uniparser_key is not None:
+            from .uniparser_api import recognize
+
+            return recognize(images, self._uniparser_key, self._uniparser_workers)
+
         if self._molparser is None:
             from .runtime import MolParserRecognizer
 
