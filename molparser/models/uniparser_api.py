@@ -3,17 +3,20 @@
 import base64
 import io
 import json
+import socket
+import ssl
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from http.client import IncompleteRead, RemoteDisconnected
+from http.client import HTTPException
 from random import uniform
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 _HOST = "https://uniparser.dp.tech"
-_NETWORK_ERRORS = (URLError, TimeoutError, IncompleteRead, RemoteDisconnected)
+_NETWORK_ERRORS = (OSError, HTTPException, json.JSONDecodeError, UnicodeDecodeError)
+_CONNECT_ERRORS = (ssl.SSLCertVerificationError, socket.gaierror, ConnectionRefusedError)
 
 
 def _post(key, path, fields, *, form=False):
@@ -22,14 +25,31 @@ def _post(key, path, fields, *, form=False):
         "X-API-Key": key,
         "Content-Type": "application/x-www-form-urlencoded" if form else "application/json",
     })
-    with urlopen(request, timeout=30) as response:
-        return json.load(response)
+    try:
+        with urlopen(request, timeout=30) as response:
+            reply = json.load(response)
+    except HTTPError as exc:
+        with exc:
+            try:
+                payload = json.loads(exc.read(4096))
+            except (ValueError, OSError, HTTPException):
+                payload = {}
+        if isinstance(payload, dict):
+            detail = payload.get("description") or payload.get("detail")
+            if isinstance(detail, str):
+                exc.msg = detail.replace(key, "[redacted]")[:512]
+        raise
+    if not isinstance(reply, dict):
+        raise HTTPException("Uni-Parser response must be a JSON object")
+    if isinstance(reply.get("description"), str):
+        reply["description"] = reply["description"].replace(key, "[redacted]")
+    return reply
 
 
 def _backoff(attempt, error=None):
     delay = min(2 ** attempt, 8) + uniform(0, 0.5)
     if isinstance(error, HTTPError):
-        retry_after = error.headers.get("Retry-After", "")
+        retry_after = (error.headers or {}).get("Retry-After", "")
         if retry_after.isdigit():
             if int(retry_after) > 60:
                 raise RuntimeError(f"Server requested retry after {retry_after}s") from error
@@ -42,6 +62,7 @@ def _recognize_crop(image, key, token):
     image.save(buf, format="PNG")
     fields = dict(img=base64.b64encode(buf.getvalue()).decode("ascii"), token=token,
                   type="molecule", quality="standard", children_mode="none", sync="false")
+    submit_error = None
     for attempt in range(4):
         try:
             reply = _post(key, "/trigger-item-async", fields, form=True)
@@ -54,8 +75,12 @@ def _recognize_crop(image, key, token):
                 continue
             if exc.code not in (500, 502, 503, 504):
                 raise
-            break  # Submission outcome unknown. Query the original token.
-        except _NETWORK_ERRORS:
+            submit_error = exc
+            break
+        except _NETWORK_ERRORS as exc:
+            if isinstance(getattr(exc, "reason", exc), _CONNECT_ERRORS):
+                raise
+            submit_error = exc
             break
 
     query = dict(token=token, content=False, pages_dict=True, molecule_source=False)
@@ -66,8 +91,13 @@ def _recognize_crop(image, key, token):
         try:
             reply = _post(key, "/get-result", query)
         except _NETWORK_ERRORS as exc:
-            if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+            if isinstance(getattr(exc, "reason", exc), _CONNECT_ERRORS):
                 raise
+            if isinstance(exc, HTTPError) and exc.code not in (429, 500, 502, 503, 504):
+                if not (submit_error and exc.code == 400 and exc.msg == "Status not found"):
+                    raise
+                if failures >= 3:
+                    raise RuntimeError(f"Submission outcome unknown ({submit_error}); {exc}") from exc
             if failures >= 3:
                 raise
             _backoff(failures, exc)
@@ -76,8 +106,11 @@ def _recognize_crop(image, key, token):
         failures = 0
         status = reply.get("status")
         if status == "success":
-            captions = [item.get("caption") for page in reply["pages_dict"]
-                        for item in page if item.get("type") == "molecule"]
+            pages = reply.get("pages_dict")
+            if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+                raise ValueError("Uni-Parser result has invalid pages_dict")
+            captions = [item.get("caption") for page in pages
+                        for item in page if isinstance(item, dict) and item.get("type") == "molecule"]
             if len(captions) != 1 or not isinstance(captions[0], str) or not captions[0].strip():
                 raise ValueError("Expected one molecule with a non-empty caption")
             return captions[0]
@@ -98,6 +131,7 @@ class UniParserBatchError(RuntimeError):
         self.tokens = tokens
         self.errors = errors
         self.partial_results = []
+        self.crop_locations = {}
 
 
 def recognize(images, key, workers):

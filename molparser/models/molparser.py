@@ -109,9 +109,14 @@ class MolParser:
     def __init__(self, config: MolParserConfig | str | Path | None = None, *,
                  uniparser_key: str | None = None, uniparser_workers: int = 8, **overrides):
         if uniparser_key is not None:
-            if not uniparser_key.strip():
+            if not isinstance(uniparser_key, str):
+                raise TypeError("uniparser_key must be a string")
+            uniparser_key = uniparser_key.strip()
+            if not uniparser_key:
                 raise ValueError("uniparser_key must be non-empty")
-            if not isinstance(uniparser_workers, int) or uniparser_workers < 1:
+            if not uniparser_key.isascii() or not uniparser_key.isprintable() or " " in uniparser_key:
+                raise ValueError("uniparser_key contains invalid characters")
+            if type(uniparser_workers) is not int or uniparser_workers < 1:
                 raise ValueError("uniparser_workers must be a positive integer")
         self._uniparser_key = uniparser_key
         self._uniparser_workers = uniparser_workers
@@ -372,10 +377,18 @@ class MolParser:
             batch_error = exc
             raws = exc.captions
         results: list[MolParserResult] = []
-        for raw, source, input_index, page_index, bbox, confidence in zip(raws, sources, input_indexes, page_indexes, bboxes, confidences):
+        for crop_index, (raw, source, input_index, page_index, bbox, confidence) in enumerate(
+            zip(raws, sources, input_indexes, page_indexes, bboxes, confidences)
+        ):
             if batch_error is not None and not raw:
                 continue
-            post = postprocess_caption(raw)
+            try:
+                post = postprocess_caption(raw)
+            except Exception as exc:
+                if batch_error is None:
+                    raise
+                batch_error.errors[crop_index] = exc
+                continue
             results.append(
                 MolParserResult(
                     source=source,
@@ -394,6 +407,10 @@ class MolParser:
                 )
             )
         if batch_error is not None:
+            batch_error.crop_locations = {
+                i: dict(source=sources[i], input_index=input_indexes[i], page_index=page_indexes[i], bbox=bboxes[i])
+                for i in batch_error.tokens
+            }
             batch_error.partial_results = results
             raise batch_error
         return results

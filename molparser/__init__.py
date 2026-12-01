@@ -4,10 +4,14 @@ from . import utils
 
 __version__ = "1.0.0"
 
-__all__ = ["MolParser", "MolParserConfig", "MolParserResult", "__version__", "utils"]
+__all__ = ["MolParser", "MolParserConfig", "MolParserResult", "UniParserBatchError", "__version__", "utils"]
 
 
 def __getattr__(name: str):
+    if name == "UniParserBatchError":
+        from .models.uniparser_api import UniParserBatchError
+
+        return UniParserBatchError
     if name in {"MolParser", "MolParserConfig", "MolParserResult"}:
         from .models import MolParser, MolParserConfig, MolParserResult
 
