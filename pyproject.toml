@@ -11,6 +11,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
+    "Pillow",
     "rdkit",
     "pydantic",
     "cairosvg",

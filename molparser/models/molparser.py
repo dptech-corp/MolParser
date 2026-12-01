@@ -435,4 +435,4 @@ def _batched(items: list[Any], batch_size: int):
         yield items[start : start + size]
 
 
-__all__ = ["MolParser", "MolParserConfig", "MolParserResult"]
+__all__ = ["MolParser", "MolParserConfig", "MolParserResult", "UniParserBatchError"]

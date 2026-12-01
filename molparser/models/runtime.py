@@ -7,6 +7,8 @@ from typing import Optional, Sequence
 
 from PIL import Image
 
+from .io import to_rgb
+
 
 @dataclass
 class ModelResolveError(RuntimeError):
@@ -126,7 +128,7 @@ class MolParserRecognizer:
         self.model.eval()
 
     def recognize(self, images: Sequence[Image.Image]) -> list[str]:
-        inputs = self.processor(images=[image.convert("RGB") for image in images], return_tensors="pt")
+        inputs = self.processor(images=[to_rgb(image) for image in images], return_tensors="pt")
         pixel_values = inputs["pixel_values"].to(device=self.device, dtype=self.dtype)
         autocast = (
             self.torch.autocast(device_type="cuda", dtype=self.dtype)
@@ -153,12 +155,12 @@ def crop_detection(image: Image.Image, detection: Detection, *, expand_px: int =
         min(width, int(round(x2)) + expand_px),
         min(height, int(round(y2)) + expand_px),
     )
-    crop = image.crop(box).convert("RGB")
+    crop = to_rgb(image.crop(box))
     return pad_image(crop, pad_px=pad_px)
 
 
 def pad_image(image: Image.Image, *, pad_px: int = 0) -> Image.Image:
-    image = image.convert("RGB")
+    image = to_rgb(image)
     if pad_px <= 0:
         return image
     padded = Image.new("RGB", (image.width + pad_px * 2, image.height + pad_px * 2), "white")
