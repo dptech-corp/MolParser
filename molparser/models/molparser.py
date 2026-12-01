@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .io import load_image, normalize_inputs, render_pdf
+from .uniparser_api import UniParserBatchError
 from .runtime import resolve_model
 from ..utils import postprocess_caption
 
@@ -105,7 +106,15 @@ class MolParserResult:
 
 
 class MolParser:
-    def __init__(self, config: MolParserConfig | str | Path | None = None, **overrides):
+    def __init__(self, config: MolParserConfig | str | Path | None = None, *,
+                 uniparser_key: str | None = None, uniparser_workers: int = 8, **overrides):
+        if uniparser_key is not None:
+            if not uniparser_key.strip():
+                raise ValueError("uniparser_key must be non-empty")
+            if not isinstance(uniparser_workers, int) or uniparser_workers < 1:
+                raise ValueError("uniparser_workers must be a positive integer")
+        self._uniparser_key = uniparser_key
+        self._uniparser_workers = uniparser_workers
         if config is None:
             self.config = MolParserConfig.from_default(**overrides)
         elif isinstance(config, (str, Path)):
@@ -141,7 +150,11 @@ class MolParser:
             if image_records:
                 results.extend(self._parse_image_batch(image_records, rec_only=rec_only))
             if pdf_records:
-                results.extend(self._parse_pdf_batch(pdf_records, pages=pages))
+                try:
+                    results.extend(self._parse_pdf_batch(pdf_records, pages=pages))
+                except UniParserBatchError as exc:
+                    exc.partial_results = sorted(results + exc.partial_results, key=lambda r: r.input_index)
+                    raise
             return sorted(results, key=lambda result: result.input_index)
 
     def parse_image(
@@ -191,6 +204,11 @@ class MolParser:
             self.config.padding_px = old_padding
 
     def _recognize(self, images: list[Any]) -> list[str]:
+        if self._uniparser_key is not None:
+            from .uniparser_api import recognize
+
+            return recognize(images, self._uniparser_key, self._uniparser_workers)
+
         if self._molparser is None:
             from .runtime import MolParserRecognizer
 
@@ -347,9 +365,16 @@ class MolParser:
     ) -> list[MolParserResult]:
         if not images:
             return []
-        raws = self._recognize(images)
+        batch_error = None
+        try:
+            raws = self._recognize(images)
+        except UniParserBatchError as exc:
+            batch_error = exc
+            raws = exc.captions
         results: list[MolParserResult] = []
         for raw, source, input_index, page_index, bbox, confidence in zip(raws, sources, input_indexes, page_indexes, bboxes, confidences):
+            if batch_error is not None and not raw:
+                continue
             post = postprocess_caption(raw)
             results.append(
                 MolParserResult(
@@ -368,6 +393,9 @@ class MolParser:
                     groups=post.get("groups", ""),
                 )
             )
+        if batch_error is not None:
+            batch_error.partial_results = results
+            raise batch_error
         return results
 
 

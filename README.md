@@ -55,6 +55,8 @@ parser = MolParser()
 image_results = parser.parse("mol.png", rec_only=True)
 ```
 
+The default OCSR weights are the free, open-source [UniParser/MolParser-Mobile-V2](https://huggingface.co/UniParser/MolParser-Mobile-V2). To switch to **MolParser-Latest**, see [Commercial API](#commercial-api).
+
 Batch image and PDF inputs are also supported:
 
 ```python
@@ -343,7 +345,17 @@ The project code is licensed under the Apache License 2.0. See [LICENSE](LICENSE
 
 ## Commercial API
 
-For commercial use, we recommend **Uni-Parser**, a professional chemical PDF parsing framework that integrates a more powerful version of MolParser for high-precision molecular structure recognition. It supports both **PDF document parsing** and **molecular image snippets (snips)** as direct inputs.
+For stronger recognition, switch to the latest commercial MolParser served by Uni-Parser. [Get an API key with your Bohrium account](https://uniparser.dp.tech/blog/bohrium-login-and-top-up), set `UNIPARSER_API_KEY`.
+
+```python
+import os
+from molparser import MolParser
+
+parser = MolParser(uniparser_key=os.environ["UNIPARSER_API_KEY"])
+results = parser.parse(["crop1.png", "crop2.png"], rec_only=True)
+```
+
+For commercial use, we also recommend **Uni-Parser**, a professional chemical PDF parsing framework that integrates a more powerful version of MolParser for high-precision molecular structure recognition. It supports both **PDF document parsing** and **molecular image snippets (snips)** as direct inputs.
 
 * **Uni-Parser:** [https://uniparser.dp.tech/](https://uniparser.dp.tech)
 * **API Examples & Tools & Skills:** [UniParser-Tools](https://github.com/dptech-corp/UniParser-Tools)
