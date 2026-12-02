@@ -103,7 +103,8 @@ All parsing APIs return `list[MolParserResult]`. Use `result.to_dict()` if you n
 - `bbox`: the detected molecule box `(x1, y1, x2, y2)` in the source image or rendered PDF page; `None` for `rec_only=True`.
 - `confidence`: the MolDet confidence score for detected crops; `None` for `rec_only=True`.
 - `raw_caption`: the raw MolParser model output.
-- `caption`, `smi`, `esmi`, `cxsmiles`, `markush`, `sru`, `groups`: normalized outputs from `postprocess_caption`.
+- `caption`, `smi`, `esmi`, `cxsmiles`, `markush`, `sru`, `groups`: normalized outputs from `postprocess_caption` (in Uni-Parser API mode, `caption`, `smi`, `esmi`, `markush`, and `sru` come from the server while `cxsmiles` and `groups` are computed best-effort locally).
+- `drawing`: optional SVG string included when `MolParser(..., return_drawing=True)` is enabled (omitted from `to_dict()` when `None`).
 
 Behavior by input mode:
 
@@ -358,6 +359,8 @@ except UniParserBatchError as exc:
 ```
 
 With `rec_only=False` (the default) or PDF inputs, detection still runs locally via MolDet before sending molecule crops to Uni-Parser.
+
+API results use the server's `caption`, `smi`, `esmi`, `markush`, and `sru` directly, and compute `cxsmiles` and `groups` best-effort from the caption to keep the `MolParserResult` schema consistent with local mode. Pass `return_drawing=True` to `MolParser` to include an SVG in `drawing`; the SDK uses the server's SVG when available and otherwise falls back to local drawing best-effort.
 
 For commercial use, we also recommend **Uni-Parser**, a professional chemical PDF parsing framework that integrates a more powerful version of MolParser for high-precision molecular structure recognition. It supports both **PDF document parsing** and **molecular image snippets (snips)** as direct inputs.
 

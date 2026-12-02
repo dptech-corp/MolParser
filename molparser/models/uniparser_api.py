@@ -118,7 +118,7 @@ def _is_not_found(exc):
     return isinstance(exc, HTTPError) and exc.code == 400 and "not found" in str(exc.msg).lower()
 
 
-def _recognize_crop(image, key, token, cancel=None):
+def _recognize_crop(image, key, token, cancel=None, *, return_drawing=False):
     buf = io.BytesIO()
     to_rgb(image).save(buf, format="PNG")
     fields = dict(img=base64.b64encode(buf.getvalue()).decode("ascii"), token=token,
@@ -180,11 +180,42 @@ def _recognize_crop(image, key, token, cancel=None):
             pages = reply.get("pages_dict")
             if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
                 raise ValueError("Uni-Parser result has invalid pages_dict")
-            captions = [item.get("caption") for page in pages
-                        for item in page if isinstance(item, dict) and item.get("type") == "molecule"]
-            if len(captions) != 1 or not isinstance(captions[0], str) or not captions[0].strip():
+            molecules = [item for page in pages for item in page
+                         if isinstance(item, dict) and item.get("type") == "molecule"]
+            if len(molecules) != 1:
+                raise ValueError("Expected one molecule in Uni-Parser result")
+            item = molecules[0]
+            caption = item.get("caption")
+            if not isinstance(caption, str) or not caption.strip():
                 raise ValueError("Expected one molecule with a non-empty caption")
-            return captions[0]
+            result = {"caption": caption}
+            raw_smi = caption.split("<sep>", 1)[0]
+            for field, fallback in (
+                ("smi", raw_smi),
+                ("esmi", caption if "<sep>" in caption else f"{raw_smi}<sep>"),
+            ):
+                val = item.get(field)
+                if val is None:
+                    result[field] = fallback
+                elif isinstance(val, str):
+                    result[field] = val
+                else:
+                    raise ValueError(f"Expected molecule {field} to be a str")
+            for field in ("markush", "sru"):
+                val = item.get(field)
+                if val is None:
+                    result[field] = False
+                elif isinstance(val, bool):
+                    result[field] = val
+                elif type(val) is int and val in (0, 1):
+                    result[field] = bool(val)
+                else:
+                    raise ValueError(f"Expected molecule {field} to be a bool")
+            if return_drawing:
+                drawing = item.get("drawing")
+                if isinstance(drawing, str) and "<svg" in drawing:
+                    result["drawing"] = drawing
+            return result
         if status not in ("undefined", "waiting", "processing"):
             raise RuntimeError(reply.get("description") or f"Unexpected task status {status!r}")
         _sleep(delay, deadline=deadline, cancel=cancel)
@@ -195,19 +226,20 @@ def _recognize_crop(image, key, token, cancel=None):
 class UniParserBatchError(RuntimeError):
     """A crop batch failed. parse() attaches successful MolParserResult objects."""
 
-    def __init__(self, captions, tokens, errors):
+    def __init__(self, captions, tokens, errors, *, molecules=None):
         index = next(iter(errors))
         extra = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
         super().__init__(f"Uni-Parser crop {index}, token {tokens[index]}{extra}: {errors[index]}")
         self.captions = captions
+        self.molecules = molecules
         self.tokens = tokens
         self.errors = errors
         self.partial_results = []
         self.crop_locations = {}
 
 
-def recognize(images, key, workers):
-    captions = [""] * len(images)
+def recognize(images, key, workers, *, return_drawing=False):
+    molecules = [None] * len(images)
     tokens = {}
     errors = {}
     cancel = threading.Event()
@@ -221,7 +253,8 @@ def recognize(images, key, workers):
                 index, image = entry
                 token = uuid.uuid4().hex
                 tokens[index] = token
-                pending[pool.submit(_recognize_crop, image, key, token, cancel)] = index
+                pending[pool.submit(_recognize_crop, image, key, token, cancel,
+                                    return_drawing=return_drawing)] = index
 
         for _ in range(min(workers, len(images))):
             submit_next()
@@ -231,7 +264,7 @@ def recognize(images, key, workers):
                 for future in done:
                     index = pending.pop(future)
                     try:
-                        captions[index] = future.result()
+                        molecules[index] = future.result()
                     except Exception as exc:
                         errors[index] = exc
                 if not errors:
@@ -241,5 +274,6 @@ def recognize(images, key, workers):
             cancel.set()
             raise
     if errors:
-        raise UniParserBatchError(captions, tokens, errors) from next(iter(errors.values()))
-    return captions
+        captions = [item["caption"] if item is not None else "" for item in molecules]
+        raise UniParserBatchError(captions, tokens, errors, molecules=molecules) from next(iter(errors.values()))
+    return molecules

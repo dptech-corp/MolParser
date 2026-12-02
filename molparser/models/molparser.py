@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
@@ -10,10 +11,11 @@ from typing import Any, Optional
 from .io import load_image, normalize_inputs, render_pdf
 from .uniparser_api import UniParserBatchError
 from .runtime import resolve_model
-from ..utils import postprocess_caption
+from ..utils import draw, postprocess_caption
 
 
 DEFAULT_CONFIG = "config.yaml"
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -100,14 +102,19 @@ class MolParserResult:
     markush: bool
     sru: bool
     groups: Any
+    drawing: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        if result["drawing"] is None:
+            del result["drawing"]
+        return result
 
 
 class MolParser:
     def __init__(self, config: MolParserConfig | str | Path | None = None, *,
-                 uniparser_key: str | None = None, uniparser_workers: int = 8, **overrides):
+                 uniparser_key: str | None = None, uniparser_workers: int = 8,
+                 return_drawing: bool = False, **overrides):
         if uniparser_key is not None:
             if not isinstance(uniparser_key, str):
                 raise TypeError("uniparser_key must be a string")
@@ -118,8 +125,11 @@ class MolParser:
                 raise ValueError("uniparser_key contains invalid characters")
             if type(uniparser_workers) is not int or uniparser_workers < 1:
                 raise ValueError("uniparser_workers must be a positive integer")
+        if not isinstance(return_drawing, bool):
+            raise TypeError("return_drawing must be a bool")
         self._uniparser_key = uniparser_key
         self._uniparser_workers = uniparser_workers
+        self._return_drawing = return_drawing
         if config is None:
             self.config = MolParserConfig.from_default(**overrides)
         elif isinstance(config, (str, Path)):
@@ -208,11 +218,12 @@ class MolParser:
             self.config.expand_px = old_expand
             self.config.padding_px = old_padding
 
-    def _recognize(self, images: list[Any]) -> list[str]:
+    def _recognize(self, images: list[Any]) -> list[str] | list[dict]:
         if self._uniparser_key is not None:
             from .uniparser_api import recognize
 
-            return recognize(images, self._uniparser_key, self._uniparser_workers)
+            return recognize(images, self._uniparser_key, self._uniparser_workers,
+                             return_drawing=self._return_drawing)
 
         if self._molparser is None:
             from .runtime import MolParserRecognizer
@@ -375,7 +386,7 @@ class MolParser:
             raws = self._recognize(images)
         except UniParserBatchError as exc:
             batch_error = exc
-            raws = exc.captions
+            raws = exc.molecules if exc.molecules is not None else exc.captions
         results: list[MolParserResult] = []
         for crop_index, (raw, source, input_index, page_index, bbox, confidence) in enumerate(
             zip(raws, sources, input_indexes, page_indexes, bboxes, confidences)
@@ -383,12 +394,23 @@ class MolParser:
             if batch_error is not None and not raw:
                 continue
             try:
-                post = postprocess_caption(raw)
+                if isinstance(raw, dict):
+                    raw_caption = raw["caption"]
+                    post = dict(raw)
+                    cxsmiles, groups = _best_effort_cxsmiles_and_groups(post["esmi"], raw_caption)
+                    post["cxsmiles"] = cxsmiles
+                    post["groups"] = groups
+                else:
+                    raw_caption = str(raw)
+                    post = postprocess_caption(raw_caption)
             except Exception as exc:
                 if batch_error is None:
                     raise
                 batch_error.errors[crop_index] = exc
                 continue
+            drawing = post.get("drawing")
+            if self._return_drawing and not drawing:
+                drawing = _best_effort_draw(post["esmi"], raw_caption)
             results.append(
                 MolParserResult(
                     source=source,
@@ -396,14 +418,15 @@ class MolParser:
                     page_index=page_index,
                     bbox=bbox,
                     confidence=confidence,
-                    raw_caption=str(raw),
-                    caption=str(post.get("caption", raw)),
-                    smi=str(post.get("smi", "")),
-                    esmi=str(post.get("esmi", "")),
+                    raw_caption=raw_caption,
+                    caption=str(post["caption"]),
+                    smi=str(post["smi"]),
+                    esmi=str(post["esmi"]),
                     cxsmiles=str(post.get("cxsmiles", "")),
-                    markush=bool(post.get("markush", False)),
-                    sru=bool(post.get("sru", False)),
+                    markush=bool(post["markush"]),
+                    sru=bool(post["sru"]),
                     groups=post.get("groups", ""),
+                    drawing=drawing,
                 )
             )
         if batch_error is not None:
@@ -414,6 +437,35 @@ class MolParser:
             batch_error.partial_results = results
             raise batch_error
         return results
+
+
+def _best_effort_cxsmiles_and_groups(esmi: str, caption: str) -> tuple[str, Any]:
+    target = (esmi or caption).strip()
+    try:
+        local = postprocess_caption(target)
+        return str(local.get("cxsmiles", "")), local.get("groups", "")
+    except Exception:
+        fallback_groups = target.split("<sep>", 1)[1] if "<sep>" in target else ""
+        return "", fallback_groups
+
+
+def _best_effort_draw(esmi: str, raw_caption: str) -> str | None:
+    candidates: list[str] = []
+    for text in (esmi, raw_caption):
+        cleaned = str(text or "").strip()
+        if cleaned and cleaned not in candidates:
+            candidates.append(cleaned)
+    last_exc: Exception | None = None
+    for candidate in candidates:
+        try:
+            svg = draw(candidate, output_format="svg")
+            if isinstance(svg, str) and svg.strip():
+                return svg
+        except Exception as exc:
+            last_exc = exc
+    if last_exc is not None:
+        logger.warning("Failed to draw molecule SVG: %s", last_exc)
+    return None
 
 
 def _normalize_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
