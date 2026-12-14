@@ -338,6 +338,15 @@ Huggingface Homepage: [UniParser/molparser](https://huggingface.co/collections/U
 }
 ```
 
+```bibtex
+@article{fang2026molparserevo,
+  title={MolParser-2-Evolving: A Self-Evolving OCSR System without Human Annotation},
+  author={Fang, Xi and Huang, Chaozheng},
+  journal={arXiv preprint arXiv:2612.18167},
+  year={2026}
+}
+```
+
 ## License
 
 The project code is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for details. Apache 2.0 permits **commercial use**, modification, and distribution, **provided that the license and copyright notices are retained**.
