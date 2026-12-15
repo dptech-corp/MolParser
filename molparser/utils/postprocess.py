@@ -8,8 +8,10 @@ from typing import Any, Dict, Sequence
 
 try:
     from .translator import Translator
+    from .cxsmiles import _convert_refactored_esmi_to_cxsmiles
 except ImportError:  # Support running from package directory as working directory.
     from translator import Translator
+    from cxsmiles import _convert_refactored_esmi_to_cxsmiles
 
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,7 @@ def postprocess_caption(caption: str, error_msg: bool = False) -> Dict[str, obje
     effective_caption = _physicalize_concrete_repeats(raw_caption, error_msg)
     result = Translator.refactor(effective_caption, error_msg=error_msg)
     normalized_caption = result.esmi if result is not None else effective_caption
-    cxsmiles = Translator.esmiles_to_cxsmiles(
+    cxsmiles = _convert_refactored_esmi_to_cxsmiles(
         normalized_caption,
         error_msg=error_msg,
     )
