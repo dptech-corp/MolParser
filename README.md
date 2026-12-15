@@ -305,7 +305,8 @@ Huggingface Homepage: [UniParser/molparser](https://huggingface.co/collections/U
 
 - [Uni-Parser](https://arxiv.org/abs/2512.15098) — agent-oriented scientific document parsing with the latest MolParser. [Demo](https://uniparser.dp.tech/)
 - [MolParser](https://arxiv.org/abs/2411.11098) — end-to-end molecular recognition. [Demo](https://ocsr.dp.tech/)
-- [MolDetv2 weights](https://huggingface.co/UniParser/MolDetv2) — lightweight molecule detector. [Demo](https://huggingface.co/spaces/AI4Industry/MolDet)
+- [MolDetv2 weights](https://huggingface.co/UniParser/MolDetv2) — open source lightweight molecule detector series. [Demo](https://huggingface.co/spaces/AI4Industry/MolDet)
+- [MolParser-Mobile-V2 OSS weight](https://huggingface.co/UniParser/MolParser-Mobile-V2) - open source lightweight end-to-end OCSR model. [Demo](https://huggingface.co/spaces/AI4Industry/molparser-mobile)
 
 ## Citation
 
@@ -333,6 +334,15 @@ Huggingface Homepage: [UniParser/molparser](https://huggingface.co/collections/U
   title={MolParser-Mobile: Ultrafast OCSR System for Large-Scale Chemical Literature Mining},
   author={Fang, Xi and Lu, Haocheng and Lyu, Han and Luo, Chengxiang and Zhang, Linfeng and Ke, Guolin},
   journal={arXiv preprint arXiv:2609.05807},
+  year={2026}
+}
+```
+
+```bibtex
+@article{fang2026molparserevo,
+  title={MolParser-2-Evolving: A Self-Evolving OCSR System without Human Annotation},
+  author={Fang, Xi and Huang, Chaozheng},
+  journal={arXiv preprint arXiv:2612.18167},
   year={2026}
 }
 ```
