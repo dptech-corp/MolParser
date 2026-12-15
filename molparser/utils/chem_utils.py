@@ -298,7 +298,7 @@ def alter_atom(
         raise ValueError("Either smiles or element must be provided")
 
     atom.SetNumExplicitHs(0)
-    atom.SetNoImplicit(False)
+    atom.SetNoImplicit(rep_atom.GetNoImplicit() if smiles else False)
     if atom.GetDegree() == 1:
         atom.SetIsAromatic(False)
 
@@ -307,7 +307,13 @@ def merge_group(tgt_mol: Chem.rdchem.RWMol, src: str, attach_idx: int) -> None:
     dummy_atom = tgt_mol.GetAtomWithIdx(attach_idx)
     assert dummy_atom.GetSymbol() == "*", "Non-dummy attachment point"
 
-    src_mol = get_mol(src)
+    if "@" in src:
+        # The attachment can break fragment symmetry (e.g. Ad). Parsing
+        # without it would discard stereo before the fragment is merged.
+        src_mol = Chem.RWMol(get_mol("*" + src))
+        src_mol.RemoveAtom(0)
+    else:
+        src_mol = get_mol(src)
 
     neighbors = dummy_atom.GetNeighbors()
     assert len(neighbors) == 1, "Attachment point must have exactly one neighbor"

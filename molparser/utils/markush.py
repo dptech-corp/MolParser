@@ -513,7 +513,7 @@ def _group_record(desc: GroupDesc) -> str:
     return f"<{tag}>{index_text}:{str(desc)}</{tag}>"
 
 
-def _repeat_counts(desc: GroupDesc, site_count: int) -> list[int]:
+def _repeat_counts(desc: GroupDesc, site_count: int) -> Sequence[int]:
     if not desc.multiple:
         return [1]
     if desc.multiple.isdigit():
@@ -523,7 +523,7 @@ def _repeat_counts(desc: GroupDesc, site_count: int) -> list[int]:
     if "-" in desc.multiple:
         start, end = desc.multiple.split("-", 1)
         if start.isdigit() and end.isdigit():
-            return list(range(int(start), int(end) + 1))
+            return range(int(start), int(end) + 1)
     raise ValueError(f"Unsupported multiplicity: ?{desc.multiple}")
 
 
@@ -558,19 +558,19 @@ def _resolve_repetition_count(
 def _resolve_repetition_counts(
     desc: GroupDesc,
     definitions: Mapping[str, DefinitionValue],
-) -> list[int] | None:
+) -> Sequence[int] | None:
     if desc.multiple and re.fullmatch(r"\d+-\d+", desc.multiple):
         start_text, end_text = desc.multiple.split("-", 1)
         start, end = int(start_text), int(end_text)
         if start < 1 or end < start:
             raise ValueError(f"Unsupported multiplicity: ?{desc.multiple}")
-        return list(range(start, end + 1))
+        return range(start, end + 1)
     count = _resolve_repetition_count(desc, definitions)
     return None if count is None else [count]
 
 
 def _is_carbon_chain_repeat(desc: GroupDesc) -> bool:
-    return (desc.symbol == "CH2") or (desc.symbol == "CH" and desc.script == "2")
+    return not desc.prime and (desc.symbol, desc.script) in {("CH2", None), ("CH", "2")}
 
 
 def _is_safe_carbon_chain_repeat_target(atom: Chem.rdchem.Atom) -> bool:
@@ -1537,7 +1537,7 @@ def _expand_atom_group(
     max_outputs: int,
 ) -> list[Chem.rdchem.RWMol]:
     counts = _repeat_counts(desc, 1)
-    if counts != [1]:
+    if tuple(counts[:2]) != (1,):
         raise ValueError("Atom-indexed Markush groups only support single substitution")
 
     next_states: list[Chem.rdchem.RWMol] = []
@@ -1578,7 +1578,7 @@ def _expand_atom_group_copies(
     counts = _resolve_repetition_counts(desc, definitions)
     if counts is None:
         return None
-    if max(counts) > max_outputs or len(counts) > max_outputs:
+    if counts[-1] > max_outputs or len(counts) > max_outputs:
         raise ValueError(f"Markush expansion exceeded max_outputs={max_outputs}")
 
     next_states: list[Chem.rdchem.RWMol] = []
@@ -1646,7 +1646,7 @@ def _expand_atom_repetition(
     counts = _resolve_repetition_counts(desc, definitions) or []
     if not counts:
         raise ValueError(f"No repetition count found for group `{str(desc)}`")
-    if max(counts) > max_outputs or len(states) * len(counts) > max_outputs:
+    if counts[-1] > max_outputs or len(states) * len(counts) > max_outputs:
         raise ValueError(f"Markush expansion exceeded max_outputs={max_outputs}")
     next_states: list[Chem.rdchem.RWMol] = []
     for state in states:
@@ -1725,8 +1725,8 @@ def _expand_ring_group(
         if not sites:
             continue
         for count in counts:
-            if count < 1 or count > len(sites):
-                continue
+            if count > len(sites):
+                break
             for site_group in combinations(sites, count):
                 for fragment in fragments:
                     new_state = Chem.RWMol(state)

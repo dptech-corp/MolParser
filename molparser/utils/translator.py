@@ -236,13 +236,15 @@ class Translator:
         if not atom_indices:
             return groups
         atom_group_pattern = re.compile(
+            rf"{Tokens.substruct_start}.*?{Tokens.substruct_end}|"
             rf"(?P<start>{Tokens.atom_start}|{Tokens.dummy_start})"
             r"(?P<idx>\d+):.+?"
             rf"(?P<end>{Tokens.atom_end}|{Tokens.dummy_end})"
         )
 
         def replace(match: re.Match) -> str:
-            return "" if int(match.group("idx")) in atom_indices else match.group(0)
+            idx = match.group("idx")
+            return "" if idx and int(idx) in atom_indices else match.group(0)
 
         return atom_group_pattern.sub(replace, groups)
 
@@ -359,10 +361,12 @@ class Translator:
     def parse_group(
         cls, group: str
     ) -> Optional[Tuple[tuple[int, ...], Dict[TextType, str]]]:
-        items = group.split(":")
+        items = group.split(":", 1)
         if len(items) != 2:
             return
         idx, content = items
+        if ":" in content and not content.startswith("<id>["):
+            return
         if re.fullmatch(r"\d+(?:,\d+)*", idx) is None:
             return
         indexes = tuple(dict.fromkeys(int(part) for part in idx.split(",")))
@@ -376,8 +380,8 @@ class Translator:
     @classmethod
     def get_group_texts(cls, content: str) -> Dict[TextType, str]:
         texts: Dict[TextType, str] = {}
-        match = Patterns.grp_content.match(content)
-        if "?" in content[match.end():]:
+        match = Patterns.grp_content.fullmatch(content)
+        if match is None:
             return {TextType.SYMBOL: content}
         matched = match.groupdict()
         for tt_value, text in matched.items():
@@ -589,8 +593,6 @@ class Translator:
             int(desc.id)
             for desc in composite_descs
             if isinstance(desc.id, AtomIndex)
-            and not desc.is_circle
-            and not desc.is_dummy
         ]
         if len(atom_group_ids) != len(set(atom_group_ids)) or cls.has_unparsed_repeat_label(groups):
             # Consuming one label by atom ID would also remove its siblings.
@@ -771,17 +773,22 @@ class Translator:
                     continue
 
                 # Carbon chain repetition, e.g. (CH2)n.
-                if (desc.symbol == "CH2") or (desc.symbol == "CH" and desc.script == "2"):
+                if not desc.prime and (desc.symbol, desc.script) in {("CH2", None), ("CH", "2")}:
                     if desc.multiple and not desc.multiple.isdigit():
                         is_markush = True
                         continue
                     if (
                         desc.multiple
-                        and int(desc.multiple) > _MAX_AUTOMATIC_REPEAT_COUNT
+                        and not 1 <= int(desc.multiple) <= _MAX_AUTOMATIC_REPEAT_COUNT
                     ):
                         is_markush = True
                         continue
-                    if desc.multiple and not _is_safe_carbon_chain_repeat_target(atom):
+                    # A terminal =CH2 is an alkene, not a single-bonded chain.
+                    if not desc.multiple and atom.GetDegree() == 1 and atom.GetBonds()[0].GetBondType() == Chem.BondType.DOUBLE:
+                        chem_utils.alter_atom(atom, smiles="C")
+                        consumed_atom_groups.add(int(desc.id))
+                        continue
+                    if not _is_safe_carbon_chain_repeat_target(atom):
                         is_markush = True
                         continue
                     is_markush = chem_utils.carbon_chain_repetition_process(
@@ -802,16 +809,15 @@ class Translator:
                 if desc.script:
                     lookup_symbol += desc.script
 
-                if lookup_symbol == "CN":
-                    src_smi = "C(#N)"
-                else:
-                    src_smi = abbrev_map.get(lookup_symbol)
+                if desc.prime:
+                    lookup_symbol += desc.prime
+                src_smi = abbrev_map.get(lookup_symbol)
 
                 if src_smi is not None:
                     src_mol_check = chem_utils.parse_smiles(src_smi)
                     if src_mol_check and src_mol_check.GetNumAtoms() == 1:
                         # Keep a residual arm label when its abbreviation requires a single port.
-                        if Tokens.sgroup_start in groups and lookup_symbol not in PERIODIC_TABLE and (
+                        if lookup_symbol not in PERIODIC_TABLE and (
                             atom.GetDegree() != 1 or not chem_utils.is_single_bond(atom.GetBonds()[0])
                         ):
                             is_markush = True
@@ -929,25 +935,17 @@ class Translator:
     @classmethod
     def esmiles_to_cxsmiles(cls, caption: str, error_msg: bool = False) -> str:
         """Convert E-SMILES to CXSMILES using the refactored E-SMILES output."""
-        raw_caption = str(caption).strip()
-        raw_groups = ""
-        if Tokens.separator in raw_caption:
-            trailing = raw_caption.split(Tokens.separator, 1)[1]
-            raw_groups, _ = cls.parse_trailing(trailing)
-
-        translated = cls.refactor(raw_caption, error_msg=error_msg)
-        esmi = translated.esmi if translated is not None else raw_caption
-        is_sru = translated.sru if translated is not None else False
-
         try:
+            from .postprocess import _physicalize_concrete_repeats
             from .cxsmiles import _convert_refactored_esmi_to_cxsmiles
         except ImportError:  # Support running from package directory as working directory.
+            from postprocess import _physicalize_concrete_repeats
             from cxsmiles import _convert_refactored_esmi_to_cxsmiles
 
+        effective = _physicalize_concrete_repeats(str(caption).strip(), error_msg)
+        translated = cls.refactor(effective, error_msg=error_msg)
         return _convert_refactored_esmi_to_cxsmiles(
-            esmi,
-            source_groups=(translated.groups if translated is not None else raw_groups),
-            sru=is_sru,
+            translated.esmi if translated is not None else effective, error_msg=error_msg
         )
 
     @classmethod
