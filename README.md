@@ -372,6 +372,8 @@ With `rec_only=False` (the default) or PDF inputs, detection still runs locally 
 
 API results use the server's `caption`, `smi`, `esmi`, `markush`, and `sru` directly, and compute `cxsmiles` and `groups` best-effort from the caption to keep the `MolParserResult` schema consistent with local mode. Pass `return_drawing=True` to `MolParser` to include an SVG in `drawing`; the SDK uses the server's SVG when available and otherwise falls back to local drawing best-effort.
 
+Every 100 molecular recognition calls will consume 1 Uni-Parser credit or 1 RMB of Bohrium balance (actual billing is subject to actual platform consumption).
+
 For commercial use, we also recommend **Uni-Parser**, a professional chemical PDF parsing framework that integrates a more powerful version of MolParser for high-precision molecular structure recognition. It supports both **PDF document parsing** and **molecular image snippets (snips)** as direct inputs.
 
 * **Uni-Parser:** [https://uniparser.dp.tech/](https://uniparser.dp.tech)
