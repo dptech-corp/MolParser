@@ -349,6 +349,17 @@ def _estimate_text_bounds(
     return x - text_w, y - text_h, x + text_w, y + text_h
 
 
+def _safe_draw_label(label: str) -> str:
+    # RDKit 2025.09 can segfault on scripts without a base glyph.
+    if label.startswith(("<sub>", "<sup>")):
+        # Keep numeric locants (3,5-diF) inline without flattening CF3.
+        label = re.sub(r"(^|,)<sub>([0-9]+)</sub>", r"\1\2", label)
+        label = re.sub(r"^<su[bp]>([^<]+)</su[bp]>", r"\1", label)
+        if label.startswith(("<sub>", "<sup>")):
+            label = re.sub(r"</?su[bp]>", "", label)
+    return label
+
+
 def _format_symbol_with_subscripts(symbol: str) -> str:
     if "<" in symbol and ">" in symbol:
         return symbol
@@ -1011,7 +1022,7 @@ def _virtual_arcs(groups: str) -> List[Tuple[int, str, int, int]]:
         arcs.append(
             (
                 arc_idx,
-                match.group("name"),
+                _safe_draw_label(match.group("name")),
                 int(match.group("start")),
                 int(match.group("end")),
             )
@@ -1045,7 +1056,7 @@ def _virtual_arc_substituents(groups: str) -> Dict[int, List[str]]:
                 label = f"({label})<sub>{multiple[1:]}</sub>"
         labels = substituents.setdefault(idx, [])
         if len(labels) < 16:
-            labels.append(label)
+            labels.append(_safe_draw_label(label))
     return substituents
 
 
@@ -1582,14 +1593,14 @@ def _expand_svg_viewbox(svg_text: str, bounds: List[float], pad: float) -> str:
 
 
 _DATIVE = Chem.MolFromSmarts("*->*")
-_METALLOCENE_CENTER = Chem.MolFromSmarts("[Fe+2,Ru+2,Os+2,Cr+2,Mn+2,Co+2,Ni+2;D0]")
+_METALLOCENE_CENTER = Chem.MolFromSmarts("[Fe+2,Ru+2,Os+2,Cr+2,Mn+2,Co+2,Ni+2;D0;H0]")
 
 
 _CP_VERTICES = (1 - .15j, .62 + .5j, -.62 + .5j, -1 - .15j, -.52j)
 _CP_ANION = Chem.MolFromSmarts("[c-;R1]1" + "[c+0;R1]" * 4 + "1")
 
 
-def _substituted_cp(mol: Mol):
+def _substituted_cp(mol: Mol, *, spread: bool = False):
     """Orient two independent, non-fused Cp anions without reflecting their arms."""
     fragments = Chem.GetMolFrags(mol)
     if len(fragments) != 3:
@@ -1605,6 +1616,9 @@ def _substituted_cp(mol: Mol):
 
     rings = []
     moves = {}
+    # Reject severe contacts between separate arms or with the sandwich
+    # before committing coordinates. Never compare an arm against itself.
+    occupied = [0j] + [v + y for v in _CP_VERTICES for y in (1.65j, -1.65j)]
     for frag in fragments:
         if len(frag) == 1:
             continue
@@ -1624,20 +1638,33 @@ def _substituted_cp(mol: Mol):
             ring = ring[::-1]
         ring = max((ring[k:] + ring[:k] for k in range(5)),
                    key=lambda r: sum(sign * _CP_VERTICES[r.index(i)].imag for i in arms))
+        # Use the ring scale, since CoordGen may stretch an individual arm.
+        edge = sum(abs(position(i) - position(ring[k - 1])) for k, i in enumerate(ring)) / 5
         for i, root in arms.items():
             vector = position(root) - position(i)
             if abs(vector) < 1e-6:
                 return None
             target = _CP_VERTICES[ring.index(i)]
-            direction = complex(target.real, target.imag * 2)
-            rot = (direction / abs(direction)) / (vector / abs(vector))
+            direction = complex(target.real, sign * abs(target.imag) * 2)
+            direction /= abs(direction)
+            rot = direction / (vector / abs(vector))
+            if edge > 1.25:
+                rot /= edge
+            if spread:
+                target += 0.5 * direction
+            arm = []
             todo = [root]
             while todo:
                 j = todo.pop()
                 if j in moves or j in ring:
                     continue
                 moves[j] = target + 1.65j * sign + rot * (position(j) - position(i))
+                if any(abs(moves[j] - p) < 0.3 for p in occupied):
+                    # Try more clearance once, then retain the original layout.
+                    return None if spread else _substituted_cp(mol, spread=True)
+                arm.append(moves[j])
                 todo.extend(n.GetIdx() for n in mol.GetAtomWithIdx(j).GetNeighbors())
+            occupied.extend(arm)
         rings.append(ring)
     if len(rings) != 2 or len(moves) + 11 != mol.GetNumAtoms():
         return None
@@ -1654,15 +1681,15 @@ def _layout_metallocene(mol: Mol) -> Optional[str]:
         return None
     cp = "c1cccc1"
     arm = "[P+0;H0](-[#0;+0])(-[#0;+0])"
-    halide = "(<-[Cl-,Br-,I-])"
-    bridge = "->[Ni+2,Pd+2,Pt+2]" + halide * 2 + "<-"
+    halide = "(<-[Cl-,Br-,I-;H0])"
+    bridge = "->[Ni+2,Pd+2,Pt+2;H0]" + halide * 2 + "<-"
     # Ordinary bonds and explicit P hydrogens stay as encoded.
     ph = "[P+0;H1](-c2ccccc2)(-c2ccccc2)"
     patterns = {
         11: cp + "." + cp,
         17: cp + "-" + arm + "." + arm + "-" + cp,
         20: cp + "-" + arm + bridge + arm + "-" + cp,
-        40: cp + "-" + ph + "-[Ni+0](-[Cl+0])(-[Cl+0])-" + ph + "-" + cp,
+        40: cp + "-" + ph + "-[Ni+0;H0](-[Cl+0;H0])(-[Cl+0;H0])-" + ph + "-" + cp,
     }
     pattern = patterns.get(mol.GetNumAtoms())
     match = ()
@@ -1671,7 +1698,7 @@ def _layout_metallocene(mol: Mol) -> Optional[str]:
         metals = "Fe+2,Ru+2,Os+2"
         if mol.GetNumAtoms() == 11:
             metals += ",Cr+2,Mn+2,Co+2,Ni+2"
-        query = Chem.MolFromSmarts(f"[{metals}]." + pattern)
+        query = Chem.MolFromSmarts(f"[{metals};D0;H0]." + pattern)
         if mol.GetNumBonds() == query.GetNumBonds():
             match = mol.GetSubstructMatch(query)
     if match:
@@ -2103,11 +2130,7 @@ class _DrawingTranslator:
                     if desc.symbol is None and desc.multiple is not None:
                         label = f"({atom.GetSymbol()})<sub>{desc.multiple}</sub>"
                 if label is not None:
-                    # RDKit 2025.09 can segfault if a label starts with a
-                    # subscript. Keep leading locants (2-Np, 3,5-diF) inline.
-                    if label.startswith("<sub>"):
-                        label = re.sub(r"(^|,)<sub>([0-9]+)</sub>", r"\1\2", label)
-                    atom.SetProp("_displayLabel", label)
+                    atom.SetProp("_displayLabel", _safe_draw_label(label))
                     if ball_token is None:
                         endpoint_balls.pop(i, None)
             elif isinstance(desc.id, RingIndex):
@@ -2126,7 +2149,7 @@ class _DrawingTranslator:
                         continue
                 if desc.multiple:
                     ring_label_text = "("
-                    ring_label_text += desc.symbol
+                    ring_label_text += _safe_draw_label(desc.symbol)
                     if desc.script:
                         ring_label_text += "<sub>" + desc.script + "</sub>"
                     if desc.prime:
@@ -2134,7 +2157,7 @@ class _DrawingTranslator:
                     ring_label_text += ")"
                     ring_label_text += "<sub>" + desc.multiple + "</sub>"
                 else:
-                    ring_label_text = desc.symbol
+                    ring_label_text = _safe_draw_label(desc.symbol)
                     if desc.script:
                         ring_label_text += "<sub>" + desc.script + "</sub>"
                     if desc.prime:
@@ -2169,7 +2192,8 @@ class _DrawingTranslator:
         params.minimizerPrecision = params.sketcherBestPrecision
         # Very large chelates can take minutes in CoordGen or produce
         # zero-length bonds. Leave other molecules on the original path.
-        if mol.GetNumAtoms() >= 300 and mol.HasSubstructMatch(_DATIVE):
+        use_rdkit = mol.GetNumAtoms() >= 300 and mol.HasSubstructMatch(_DATIVE)
+        if use_rdkit:
             Chem.rdDepictor.Compute2DCoords(mol, forceRDKit=True)
         else:
             Chem.rdCoordGen.AddCoords(mol, params)
@@ -2177,7 +2201,7 @@ class _DrawingTranslator:
         # atoms. Verify geometry against the input reference atoms, and use
         # RDKit's depiction engine only when CoordGen violated a constraint.
         conf = mol.GetConformer()
-        for bond in mol.GetBonds():
+        for bond in () if use_rdkit else mol.GetBonds():
             stereo = bond.GetStereo()
             refs = list(bond.GetStereoAtoms())
             if (
@@ -2229,6 +2253,7 @@ class _DrawingTranslator:
             and mol.GetNumAtoms() >= 11
             and drawing_config.features.metallocene
             and not extension
+            and not any(tag in groups for tag in ("<v>", "<g>", "<x>", "<s>"))
             and all(isinstance(desc.id, AtomIndex) for desc in grp_descriptions)
         ):
             sandwich = _layout_metallocene(mol)
