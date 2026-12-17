@@ -351,6 +351,8 @@ def _estimate_text_bounds(
 
 def _safe_draw_label(label: str) -> str:
     # RDKit 2025.09 can segfault on scripts without a base glyph.
+    if label.startswith(("</sub>", "</sup>")):
+        label = re.sub(r"^(?:</su[bp]>)+", "", label)
     if label.startswith(("<sub>", "<sup>")):
         # Keep numeric locants (3,5-diF) inline without flattening CF3.
         label = re.sub(r"(^|,)<sub>([0-9]+)</sub>", r"\1\2", label)
@@ -2162,6 +2164,7 @@ class _DrawingTranslator:
                         ring_label_text += "<sub>" + desc.script + "</sub>"
                     if desc.prime:
                         ring_label_text += desc.prime
+                    ring_label_text = _safe_draw_label(ring_label_text)
                 if desc.id.virtual:
                     virtual_ring_annotations.append((i, ring_label_text))
                 elif len(ring_ids) == 1:
