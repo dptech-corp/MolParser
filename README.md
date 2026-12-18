@@ -245,6 +245,14 @@ C[C@@H](O)[C@H]1N*(=O)[C@@H](CCCCN)NC(=O)CNC(=O)CNC(=O)[C@H](CC(N)=O)NC(=O)[C@H]
 
 ![Large stereochemical atom-Markush rendering](skills/molparser-extended-smiles/assets/images/macrocyclic-peptide-markush-x.svg)
 
+###### Coordination complexes
+
+```text
+[Fe+2].[cH-]1cccc1P(*)(*)->[Ni+2](<-[Cl-])(<-[Cl-])<-P(*)(*)c1ccc[cH-]1<sep><a>7:Ph</a><a>8:Ph</a><a>13:Ph</a><a>14:Ph</a>
+```
+
+![Coordination complex rendering](skills/molparser-extended-smiles/assets/images/nickel-dppf-dichloride.svg)
+
 ###### VirtualArc with an attached group (new in E-SMILES2.0 spec)
 
 ```text
