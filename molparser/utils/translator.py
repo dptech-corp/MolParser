@@ -280,7 +280,24 @@ class Translator:
         if matched is None:
             return "", ""
         content = matched.groupdict()
-        return content.get("groups") or "", content.get("extension") or ""
+        groups, ext = content.get("groups") or "", content.get("extension") or ""
+        # A whole-unit count may precede other records. Require explicit endpoints
+        # and consume local repeats as complete records, never as global counts.
+        if not ext and "|Sg:" in groups and groups.count("<d>") == 2:
+            atom = r"<a>\d+:(?:[^<>|:\s]+|<id>\[[^\[\]<>|\s]+\])</a>"
+            ring = r"<r>\d+(?:,\d+)*:[^<>|:\s]+</r>"
+            local = rf"<g>(?:\[\d+:\d+\]:){{1,2}}\|Sg:{Patterns.repeat_count}\|</g>"
+            record = rf"(?:{atom}|{ring}|{local})"
+            marker = re.fullmatch(
+                rf"(?:<d>\d+:<dum></d>|{record})*(\|Sg:{Patterns.repeat_count}\|){record}+",
+                groups,
+            )
+            if marker:
+                owners = [idx.lstrip("0") for idx in re.findall(r"<[ad]>(\d+):", groups)]
+                if len(owners) == len(set(owners)):
+                    ext = marker.group(1)
+                    groups = groups[: marker.start(1)] + groups[marker.end(1) :]
+        return groups, ext
 
     @classmethod
     def parse_extension(cls, ext: str) -> str:

@@ -26,6 +26,7 @@ try:
         RingIndex,
         TextType,
         Tokens,
+        Translator,
     )
 except ImportError:  # Support running from the package directory as working directory.
     import chem_utils
@@ -36,6 +37,7 @@ except ImportError:  # Support running from the package directory as working dir
         RingIndex,
         TextType,
         Tokens,
+        Translator,
     )
 
 
@@ -1066,6 +1068,7 @@ def _draw_sgroup_boundary_parentheses(
     show_count: bool = True,
     bracket_style: Literal["round", "square"] = "round",
     nested: Optional[Tuple[dict, bool, bool]] = None,
+    port_offsets: Optional[dict] = None,
 ) -> Optional[List[float]]:
     """Draw boundary brackets, enclosing the entire arm for a pendant group."""
 
@@ -1088,6 +1091,10 @@ def _draw_sgroup_boundary_parentheses(
         perp_x = -inner_dir_y
         perp_y = inner_dir_x
         midpoint = Point2D((inner.x + outer.x) / 2.0, (inner.y + outer.y) / 2.0)
+        if port_offsets:
+            shift = port_offsets.get((inner_idx, outer_idx), 0.0)
+            midpoint.x += shift * (inner.x - outer.x)
+            midpoint.y += shift * (inner.y - outer.y)
         layouts.append(
             [midpoint, inner_dir_x, inner_dir_y, perp_x, perp_y]
         )
@@ -1212,9 +1219,9 @@ def _draw_sgroup_boundary_parentheses(
         max(point.x for point in right_curve) + 3.0,
         max(point.y for point in right_curve) + font_size * 0.32,
     )
-    if nested:
+    if nested or (port_offsets and any(port_offsets.get(port, 0) > 0 for port in ports)):
         tip = max(right_curve, key=lambda point: point.y)
-        label_point = Point2D(tip.x + 3.0, tip.y + font_size * 0.52)
+        label_point = Point2D(tip.x + 3.0, tip.y + font_size * (0.52 if nested else 0.75))
     bounds = _draw_repeat_count(
         drawer,
         count,
@@ -2131,7 +2138,6 @@ class _DrawingPatterns:
         + r"(\d+(?:,\d+)*:\S*?)"
         + rf"({Tokens.atom_end}|{Tokens.circ_end}|{Tokens.dummy_end}|{Tokens.ring_end})"
     )
-    trail_pattern = Patterns.trail_pattern
 
 
 class _DrawingTranslator:
@@ -2229,7 +2235,7 @@ class _DrawingTranslator:
             RDLogger.EnableLog("rdApp.*")
         mol = chem_utils.parse_smiles(smi)
         RDLogger.DisableLog("rdApp.*")
-        if mol is None:
+        if mol is None or mol.GetNumAtoms() == 0:
             if error_msg:
                 logger.warning("Invalid SMILES: %s", smi)
             return
@@ -2242,11 +2248,7 @@ class _DrawingTranslator:
 
     @classmethod
     def parse_trailing(cls, trailing: str):
-        matched = re.match(_DrawingPatterns.trail_pattern, trailing)
-        if matched is None:
-            return "", ""
-        content = matched.groupdict()
-        return content.get("groups") or "", content.get("extension") or ""
+        return Translator.parse_trailing(trailing)
 
     @classmethod
     def parse_groups(cls, seq: str) -> List[GroupDesc]:
@@ -2370,7 +2372,7 @@ class _DrawingTranslator:
             assert groups is None, "Excessive group information"
             parsed = cls.parse_caption(caption=mol, return_mol=True)
             if parsed is None:
-                return
+                raise ValueError(f"Invalid SMILES: {mol.partition(Tokens.separator)[0]}")
             mol, groups, extension = parsed
         else:
             raise TypeError(f"Invalid argument type: `{mol.__class__.__name__}`")
@@ -2385,8 +2387,7 @@ class _DrawingTranslator:
         )
         candidate_sgroup_records = _sgroup_records(groups)
         candidate_whole_sru_count = _sru_count(extension)
-        # A top-level count can precede atom labels. Never promote a nested
-        # marker or infer endpoints for this alternate ordering.
+        # Preserve drawing-only support for lenient atom labels and Mol inputs.
         if not extension and "|Sg:" in groups and groups.count("<d>") == 2:
             atom_label = r"<a>\d+:(?:[^<|]+|<id>\[[^\[\]<>|\s]+\])</a>"
             marker = re.fullmatch(
@@ -2586,7 +2587,9 @@ class _DrawingTranslator:
             atom.UpdatePropertyCache()
         mol.RemoveAllConformers()
         params = Chem.rdCoordGen.CoordGenParams()
-        params.minimizerPrecision = params.sketcherBestPrecision
+        params.minimizerPrecision = (
+            params.sketcherQuickPrecision if mol.GetNumAtoms() >= 150 else params.sketcherBestPrecision
+        )
         # Very large chelates can take minutes in CoordGen or produce
         # zero-length bonds. Leave other molecules on the original path.
         use_rdkit = mol.GetNumAtoms() >= 300 and mol.HasSubstructMatch(_DATIVE)
@@ -3246,12 +3249,16 @@ class _DrawingTranslator:
                     ring_bounds = _update_bounds(ring_bounds, text_max_x, text_max_y)
 
         rendered_sgroups: Optional[set[str]] = None
+        shared_ports = {}
         if repeat_units:
             rendered_sgroups = set()
             for body, ports, count in candidate_sgroup_records:
                 repeat_atoms = _sgroup_repeat_atoms(mol, ports)
                 if repeat_atoms is None:
                     continue
+                # Separate local and whole brackets that cut the same terminal bond.
+                if whole_sru_ports and len(ports) == 2:
+                    shared_ports.update({port: 0.2 for port in ports if port in whole_sru_ports})
                 ring_bounds = _draw_sgroup_boundary_parentheses(
                     drawer,
                     mol,
@@ -3263,6 +3270,7 @@ class _DrawingTranslator:
                     count != "n" or drawing_config.styling.show_default_sru_count,
                     drawing_config.styling.sgroup_bracket_style,
                     nested.get(body),
+                    port_offsets=shared_ports,
                 )
                 rendered_sgroups.add(body)
 
@@ -3290,7 +3298,8 @@ class _DrawingTranslator:
                 ring_bounds,
                 whole_sru_count != "n"
                 or drawing_config.styling.show_default_sru_count,
-                "round",
+                "square" if shared_ports else "round",
+                port_offsets={port: -shift for port, shift in shared_ports.items()},
             )
 
         if virtual_arcs and not academic_virtual_arcs:
@@ -3611,7 +3620,7 @@ def draw(
         )
     else:
         mol = chem_utils.parse_smiles(smi)
-        if mol is None:
+        if mol is None or mol.GetNumAtoms() == 0:
             raise ValueError(f"Invalid SMILES: {smi}")
         drawing = _DrawingTranslator.reconstruct_mol(
             mol=mol,
