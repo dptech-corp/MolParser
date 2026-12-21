@@ -1000,11 +1000,20 @@ def _expand_whole_sru_state(
     editable = Chem.RWMol(combined)
     atom_count = source.GetNumAtoms()
     for copy_idx in range(count - 1):
-        editable.AddBond(
-            copy_idx * atom_count + right_neighbor,
-            (copy_idx + 1) * atom_count + left_neighbor,
-            left_bond.GetBondType(),
-        )
+        offset = copy_idx * atom_count
+        next_offset = offset + atom_count
+        for center, dummy in (
+            (offset + right_neighbor, offset + right_dummy),
+            (next_offset + left_neighbor, next_offset + left_dummy),
+        ):
+            atom = editable.GetAtomWithIdx(center)
+            if atom.GetChiralTag() in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+                # The new bond replaces the dummy at the end of the neighbor order.
+                neighbors = [nb.GetIdx() for nb in atom.GetNeighbors()]
+                if (len(neighbors) - 1 - neighbors.index(dummy)) % 2:
+                    atom.InvertChirality()
+                editable.RemoveBond(center, dummy)
+        editable.AddBond(offset + right_neighbor, next_offset + left_neighbor, left_bond.GetBondType())
 
     to_remove = {
         copy_idx * atom_count + right_dummy for copy_idx in range(count - 1)
