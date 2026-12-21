@@ -450,6 +450,21 @@ def carbon_chain_repetition_process(mol, atom_id, desc, is_markush, error_msg=Fa
             if degree == 2:
                 nb_right = nbrs[1]
                 right_idx = nb_right.GetIdx()
+                # Removing this bond clears the neighboring alkene's stereo
+                # references without clearing its E/Z flag.
+                link = mol.GetBondBetweenAtoms(atom_id, right_idx)
+                direction = link.GetBondDir()
+                reverse = link.GetBeginAtomIdx() == right_idx
+                stereo = [
+                    (bond.GetOtherAtomIdx(right_idx), tuple(bond.GetStereoAtoms()), bond.GetStereo())
+                    for bond in nb_right.GetBonds()
+                    if atom_id in bond.GetStereoAtoms()
+                ]
+                # Reattaching moves this neighbor to the end of the tetrahedral order.
+                invert = False
+                if nb_right.GetChiralTag() in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+                    neighbors = [a.GetIdx() for a in nb_right.GetNeighbors()]
+                    invert = (len(neighbors) - 1 - neighbors.index(atom_id)) % 2 == 1
                 mol.RemoveBond(atom_id, right_idx)
 
                 current_end_idx = atom_id
@@ -459,7 +474,15 @@ def carbon_chain_repetition_process(mol, atom_id, desc, is_markush, error_msg=Fa
                     new_idx = mol.AddAtom(new_atom)
                     mol.AddBond(current_end_idx, new_idx, Chem.BondType.SINGLE)
                     current_end_idx = new_idx
-                mol.AddBond(current_end_idx, right_idx, Chem.BondType.SINGLE)
+                ends = (right_idx, current_end_idx) if reverse else (current_end_idx, right_idx)
+                mol.AddBond(*ends, Chem.BondType.SINGLE)
+                mol.GetBondBetweenAtoms(*ends).SetBondDir(direction)
+                if invert:
+                    nb_right.InvertChirality()
+                for other, refs, state in stereo:
+                    double = mol.GetBondBetweenAtoms(right_idx, other)
+                    double.SetStereoAtoms(*(current_end_idx if i == atom_id else i for i in refs))
+                    double.SetStereo(state)
 
             elif degree == 1:
                 current_end_idx = atom_id

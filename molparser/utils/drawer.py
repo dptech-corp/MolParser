@@ -26,6 +26,7 @@ try:
         RingIndex,
         TextType,
         Tokens,
+        Translator,
     )
 except ImportError:  # Support running from the package directory as working directory.
     import chem_utils
@@ -36,6 +37,7 @@ except ImportError:  # Support running from the package directory as working dir
         RingIndex,
         TextType,
         Tokens,
+        Translator,
     )
 
 
@@ -56,6 +58,7 @@ _ENDPOINT_BALL_STYLES: Dict[
     "ball": ((1.00, 1.00, 1.00), (0.08, 0.08, 0.08)),
     "grey": ((0.78, 0.78, 0.78), (0.28, 0.28, 0.28)),
     "black": ((0.00, 0.00, 0.00), (0.00, 0.00, 0.00)),
+    "red": ((0.91, 0.27, 0.25), (0.62, 0.09, 0.09)),
     "green": ((0.62, 0.89, 0.76), (0.07, 0.53, 0.31)),
     "blue": ((0.66, 0.73, 0.92), (0.18, 0.30, 0.60)),
     "yellow": ((0.97, 0.85, 0.42), (0.66, 0.47, 0.00)),
@@ -65,6 +68,7 @@ _ENDPOINT_BALL_STYLES: Dict[
     "brown": ((0.73, 0.55, 0.42), (0.42, 0.25, 0.15)),
 }
 _ENDPOINT_BALL_RADIUS = 0.43
+_RING_BALL_LABELS = {f"<id>[{token}]" for token in _ENDPOINT_BALL_STYLES}
 
 
 class VisualConfig(BaseModel):
@@ -215,6 +219,7 @@ def _leader_direction(
     mol,
     conf,
     skip,
+    min_clearance: float = 0.7,
 ) -> Tuple[float, float]:
     """Unit vector for the label leader.
 
@@ -237,7 +242,7 @@ def _leader_direction(
         return _segment_clearance(start_x, start_y, end_x, end_y, mol, conf, skip)
 
     straight = clearance(base_x, base_y)
-    if straight >= 0.7:
+    if straight >= min_clearance:
         return base_x, base_y
     best_dir = (base_x, base_y)
     best_score = straight
@@ -246,7 +251,7 @@ def _leader_direction(
             angle = base_angle + sign * step * math.radians(15)
             vx, vy = math.cos(angle), math.sin(angle)
             score = clearance(vx, vy)
-            if score >= 0.7:
+            if score >= min_clearance:
                 return vx, vy
             if score > best_score:
                 best_score = score
@@ -266,7 +271,104 @@ def _order_rings_outward(centers, conf, atom_rings, extension: float, mol):
     return centers
 
 
-def _draw_outward_label(drawer, anchor: Point2D, outward: Point2D, text: str) -> None:
+# These opaque notes have a drawing convention, not a chemical expansion.
+_ID_ICONS = {
+    "capsule": '<g transform="rotate(32)"><rect x="-4.25" y="-9.8" width="8.5" height="19.6" rx="4.25" fill="white"/>'
+    '<path d="M-4.25 0H4.25V5.55A4.25 4.25 0 0 1-4.25 5.55Z" fill="#487b9f"/></g>',
+    "star": '<path d="M0-10L2.94-3.95 9.51-3.09 4.76 1.55 5.88 8.09 0 5 -5.88 8.09 -4.76 1.55 -9.51-3.09 -2.94-3.95Z" fill="#f4cd46"/>',
+    "radioactive": '<circle r="9.5" fill="#ffdf41"/><g fill="black" stroke="none"><circle r="1.45"/>'
+    '<path d="M-7.8 0A7.8 7.8 0 0 1-3.9-6.75L-1.15-1.99A2.3 2.3 0 0 0-2.3 0Z '
+    "M7.8 0A7.8 7.8 0 0 0 3.9-6.75L1.15-1.99A2.3 2.3 0 0 1 2.3 0Z "
+    'M-3.9 6.75A7.8 7.8 0 0 0 3.9 6.75L1.15 1.99A2.3 2.3 0 0 1-1.15 1.99Z"/></g>',
+    "DNA": '<path d="M-4-8H4M-3-2H3M-5 0H5M-3 2H3M-4 8H4" stroke="#638499"/>'
+    '<path d="M-5-10C-5-5 5-5 5 0S-5 5-5 10" stroke="#165c92" stroke-width="1.9"/>'
+    '<path d="M5-10C5-5-5-5-5 0S5 5 5 10" stroke="#008575" stroke-width="1.9"/>',
+    "RNA": '<path d="M-3-8H5M-6-5H1M-5-2H2M-1 1H6M1 4H8M0 7H7" stroke="#277795" stroke-width="1.5"/>'
+    '<path d="M0-10C-17-3 11 2-3 10" stroke="#008575" stroke-width="2.2"/>',
+    "protein": '<path d="M-9 4C-6 9-1-9 5-7S6 5 1 2-5-6-8-3 0 11 5 7 4-2 9-3" stroke="#665194" stroke-width="2.7"/>'
+    '<path d="M-6 6Q-4 4-2 0M4 7Q6 6 5 2" stroke="#287e96" stroke-width="2.2"/>',
+}
+
+
+def _draw_ring_text(drawer, label, point, align, marks):
+    # Some legacy captions place an atom-style <id> on a ring leader.
+    if marks is not None and label.startswith("<id>[") and label.endswith("]"):
+        marks.append((label[5:-1], point, align, None))
+    else:
+        drawer.DrawString(label, point, align)
+
+
+def _decorate_ids(svg, frames, marks, bw):
+    """Box the actual RDKit glyph outlines; only fixed artwork becomes SVG markup."""
+    root = ET.fromstring(svg)
+    ns = "{" + _SVG_NAMESPACE + "}"
+    bounds = None
+
+    def frame(x, y, w, h, pad=1.4):
+        nonlocal bounds
+        ET.SubElement(
+            root,
+            ns + "rect",
+            x=str(x - pad),
+            y=str(y - pad),
+            width=str(w + 2 * pad),
+            height=str(h + 2 * pad),
+            rx="1",
+            fill="none",
+            stroke="#222",
+            **{"stroke-width": "0.6", "class": "id-frame"},
+        )
+        bounds = _update_bounds(bounds, x - pad, y - pad)
+        bounds = _update_bounds(bounds, x + w + pad, y + h + pad)
+
+    boxes = {}
+    for el in root:
+        key = el.get("class")
+        if key in frames and (el.get("d") or el.tag == ns + "text") and (box := _svg_shape_box(el)):
+            boxes.setdefault(key, []).append(box)
+    for glyphs in boxes.values():
+        xs, ys, xe, ye = zip(*glyphs)
+        frame(min(xs), min(ys), max(xe) - min(xs), max(ye) - min(ys), 0.9 if len(frames) > 1 else 1.4)
+
+    for note, x, y, align, size in marks:
+        if note in _ID_ICONS:
+            art = _ID_ICONS[note]
+            if bw:
+                art = re.sub(r"#[0-9a-f]{6}", "black", art.replace("#ffdf41", "white"))
+            transform = f"translate({x} {y}) scale({size / 10})"
+            group = ET.SubElement(
+                root,
+                ns + "g",
+                transform=transform,
+                fill="none",
+                stroke="#161616",
+                **{"class": "id-icon", "stroke-width": "0.9", "stroke-linejoin": "round", "stroke-linecap": "round"},
+            )
+            ET.SubElement(group, ns + "title").text = note
+            if note in ("DNA", "RNA", "protein"):
+                ET.SubElement(group, ns + "circle", r="6" if note == "protein" else "4.2", fill="white", stroke="none")
+            group.extend(ET.fromstring(f'<g xmlns="{_SVG_NAMESPACE}">{art}</g>'))
+            bounds = _update_bounds(bounds, x - size * 1.2, y - size * 1.2)
+            bounds = _update_bounds(bounds, x + size * 1.2, y + size * 1.2)
+        else:
+            # Replace XML-invalid characters only in the free-text payload.
+            note = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", note)
+            width = max(1, len(note)) * size * 0.61
+            x += {0: -width / 2, 1: 1.0, 2: -width - 1.0}[align]
+            frame(x, y - size * 0.5, width, size)
+            ET.SubElement(
+                root,
+                ns + "text",
+                x=str(x),
+                y=str(y + size * 0.32),
+                **{"font-family": "monospace", "font-size": str(size)},
+            ).text = note
+    if bounds is None:
+        return svg
+    return _expand_svg_viewbox(_serialize_svg(root), bounds, pad=2.0)
+
+
+def _draw_outward_label(drawer, anchor: Point2D, outward: Point2D, text: str, marks=None) -> None:
     """Draw a label on the outer side of a leader.
 
     RDKit START alignment always runs left to right, so a leftward leader
@@ -283,7 +385,7 @@ def _draw_outward_label(drawer, anchor: Point2D, outward: Point2D, text: str) ->
         align = 2
     else:
         align = 0
-    drawer.DrawString(text, anchor, align)
+    _draw_ring_text(drawer, text, anchor, align, marks)
 
 
 def _draw_connector(
@@ -824,6 +926,137 @@ def _snap_paired_bracket_axes(
     ]
 
 
+def _nested_layout(mol: Mol, groups):
+    """Spread shared cuts only on a single acyclic, stereo-free repeat backbone."""
+    if mol.GetNumAtoms() >= 300 or mol.GetNumBonds() != mol.GetNumAtoms() - 1 or len(Chem.GetMolFrags(mol)) != 1:
+        return {}
+    if any(a.GetChiralTag() or not a.GetAtomicNum() for a in mol.GetAtoms()):
+        return {}
+    if any(b.GetStereo() or b.GetBondDir() for b in mol.GetBonds()):
+        return {}
+
+    members, cuts = {}, {}
+    for body, ports, _ in groups:
+        if len(ports) != 2:
+            return {}
+        atoms = _sgroup_repeat_atoms(mol, ports)
+        if not atoms:
+            return {}
+        members[body] = set(atoms)
+        for port in ports:
+            cuts.setdefault(tuple(sorted(port)), []).append((body, port))
+
+    # A shared cut faces the same way for nested units and opposite ways
+    # for adjacent units. Offsets are fractions of the local bond length.
+    offsets = {body: {} for body in members}
+    parents = set()
+    for entries in cuts.values():
+        if len(entries) == 1:
+            continue
+        if len(entries) != 2:
+            return {}
+        (a, p), (b, q) = entries
+        if p == q and (members[a] < members[b] or members[b] < members[a]):
+            if members[a] < members[b]:
+                a, b = b, a
+            parents.add(a)
+            offsets[a][p], offsets[b][p] = -0.145, 0.205
+        elif p != q and members[a].isdisjoint(members[b]):
+            offsets[a][p] = offsets[b][q] = 0.224
+        else:
+            return {}
+    if not parents:
+        return {}
+
+    # In a tree the diameter of the port atoms is the only possible spine.
+    ends = {i for edge in cuts for i in edge}
+
+    def farthest(start):
+        return max((Chem.GetShortestPath(mol, start, i) for i in ends if i != start), key=len)
+
+    path = list(farthest(farthest(min(ends))[-1]))
+    if not ends.issubset(path):
+        return {}
+    if path[0] > path[-1]:
+        path.reverse()
+
+    def neighbors(i):
+        return {a.GetIdx() for a in mol.GetAtomWithIdx(i).GetNeighbors()}
+
+    for end in (0, -1):
+        while len(rest := neighbors(path[end]).difference(path)) == 1:
+            j = rest.pop()
+            if mol.GetBondBetweenAtoms(path[end], j).GetBondType() != Chem.BondType.SINGLE:
+                break
+            path.insert(0 if end == 0 else len(path), j)
+    if any(mol.GetBondBetweenAtoms(i, j).GetBondType() != Chem.BondType.SINGLE for i, j in zip(path, path[1:])):
+        return {}
+
+    # Rotate each complete side chain rigidly. Validate all coordinates
+    # before changing the drawing-local conformer.
+    conf = mol.GetConformer()
+    old = [complex(x, y) for x, y, _ in conf.GetPositions()]
+    new = {}
+    arms = {}
+    x = 0.0
+    for j, i in enumerate(path):
+        if j:
+            edge = tuple(sorted((path[j - 1], i)))
+            x += 1.32 if len(cuts.get(edge, ())) > 1 else math.sqrt(0.75)
+        sign = (-1) ** j
+        new[i] = complex(x, sign * 0.25)
+        arm = list(neighbors(i).difference(path))
+        if not arm:
+            continue
+        if len(arm) > 1:
+            return {}
+        delta = old[arm[0]] - old[i]
+        if abs(delta) < 1e-6:
+            return {}
+        rotation = sign * 1j * abs(delta) / delta
+        arms[i] = arm
+        seen = set(path + arm)
+        for k in arm:
+            new[k] = new[i] + (old[k] - old[i]) * rotation
+            children = neighbors(k) - seen
+            arm.extend(children)
+            seen.update(children)
+
+    # All declared cuts lie on the spine. A side chain must clear each
+    # upright bracket, including its caps (0.19) or smaller curved ends.
+    brackets = []
+    for body, ports, _ in groups:
+        for a, b in ports:
+            x1, x2 = new[a].real, new[b].real
+            cut = (x1 + x2) / 2 + (x1 - x2) * offsets[body].get((a, b), 0.0)
+            brackets.append((cut, 1.6 if body in parents else 0.87))
+
+    def crosses(arm):
+        for i in arm:
+            for j in neighbors(i):
+                left, right = sorted((new[i].real, new[j].real))
+                low, high = sorted((new[i].imag, new[j].imag))
+                if any(left - 0.2 <= x <= right + 0.2 and low <= h and high >= -h for x, h in brackets):
+                    return True
+        return False
+
+    for root, arm in arms.items():
+        if crosses(arm):
+            # This layout excludes stereochemistry. Try the opposite bend once.
+            for k in arm:
+                new[k] = complex(2 * new[root].real - new[k].real, new[k].imag)
+            if crosses(arm):
+                return {}
+    if len(new) != len(old) or any(abs(p - new[j]) < 0.67 for i, p in new.items() for j in range(i)):
+        return {}
+    for i, p in new.items():
+        conf.SetAtomPosition(i, (p.real, p.imag, 0.0))
+    return {
+        body: (offsets[body], not any(atoms < other for other in members.values()), body in parents)
+        for body, atoms in members.items()
+    }
+
+
 def _draw_sgroup_boundary_parentheses(
     drawer,
     mol: Mol,
@@ -834,6 +1067,8 @@ def _draw_sgroup_boundary_parentheses(
     bounds: Optional[List[float]],
     show_count: bool = True,
     bracket_style: Literal["round", "square"] = "round",
+    nested: Optional[Tuple[dict, bool, bool]] = None,
+    port_offsets: Optional[dict] = None,
 ) -> Optional[List[float]]:
     """Draw boundary brackets, enclosing the entire arm for a pendant group."""
 
@@ -856,6 +1091,10 @@ def _draw_sgroup_boundary_parentheses(
         perp_x = -inner_dir_y
         perp_y = inner_dir_x
         midpoint = Point2D((inner.x + outer.x) / 2.0, (inner.y + outer.y) / 2.0)
+        if port_offsets:
+            shift = port_offsets.get((inner_idx, outer_idx), 0.0)
+            midpoint.x += shift * (inner.x - outer.x)
+            midpoint.y += shift * (inner.y - outer.y)
         layouts.append(
             [midpoint, inner_dir_x, inner_dir_y, perp_x, perp_y]
         )
@@ -911,6 +1150,14 @@ def _draw_sgroup_boundary_parentheses(
     axes = [(layout[3], layout[4]) for layout in layouts]
     if len(ports) == 2:
         axes = _snap_paired_bracket_axes(axes)
+    if nested:
+        offsets, outer, parent = nested
+        bracket_style = "square" if outer else "round"
+        half_height = 1.6 if parent else (0.87 if outer else 0.59)
+        for layout, port in zip(layouts, ports):
+            a, b = (conf.GetAtomPosition(i) for i in port)
+            layout[0] = Point2D(layout[0].x + (a.x - b.x) * offsets.get(port, 0.0), 0.0)
+            layout[1], layout[2] = math.copysign(1.0, layout[1]), 0.0
     for layout, (perp_x, perp_y) in zip(layouts, axes):
         midpoint, inner_dir_x, inner_dir_y, _old_perp_x, _old_perp_y = layout
         if bracket_style == "square":
@@ -972,6 +1219,9 @@ def _draw_sgroup_boundary_parentheses(
         max(point.x for point in right_curve) + 3.0,
         max(point.y for point in right_curve) + font_size * 0.32,
     )
+    if nested or (port_offsets and any(port_offsets.get(port, 0) > 0 for port in ports)):
+        tip = max(right_curve, key=lambda point: point.y)
+        label_point = Point2D(tip.x + 3.0, tip.y + font_size * (0.52 if nested else 0.75))
     bounds = _draw_repeat_count(
         drawer,
         count,
@@ -1462,14 +1712,7 @@ def _virtual_arc_layout(
 
 def _serialize_svg(root: ET.Element) -> str:
     ET.register_namespace("", _SVG_NAMESPACE)
-    svg_text = ET.tostring(root, encoding="unicode")
-    # ElementTree may still emit ns-prefixed tags if another registration wins.
-    return (
-        svg_text.replace("<ns0:svg", "<svg")
-        .replace("</ns0:svg>", "</svg>")
-        .replace("ns0:", "")
-        .replace(f'xmlns:ns0="{_SVG_NAMESPACE}"', f'xmlns="{_SVG_NAMESPACE}"')
-    )
+    return ET.tostring(root, encoding="unicode")
 
 
 def _italicize_axial_labels(
@@ -1527,6 +1770,110 @@ def _italicize_axial_labels(
         index = end
     pieces.append(svg_text[last:])
     return "".join(pieces)
+
+
+def _at_canvas_edge(drawer, start: Point2D, end: Point2D) -> bool:
+    """Avoid parsing an SVG for an attachment well inside the drawing."""
+    for point in (start, end):
+        p = drawer.GetDrawCoords(point)
+        if min(p.x, p.y, drawer.Width() - p.x, drawer.Height() - p.y) < drawer.LineWidth() / 2:
+            return True
+    return False
+
+
+def _svg_shape_box(node: ET.Element) -> Optional[Tuple[float, float, float, float]]:
+    """Bounds of the simple absolute-coordinate paths emitted by RDKit."""
+    style = node.get("style", "")
+    stroke = re.search(r"stroke-width:([\d.]+)", style)
+    pad = float(stroke[1]) / 2 if stroke else 0
+    if node.tag.endswith("}text") and node.get("text-anchor") == "middle" and node.get("font-size"):
+        x, y, em = (float(node.get(k)) for k in ("x", "y", "font-size"))
+        return x - em * 0.55, y - em, x + em * 0.55, y + em * 0.3
+    if node.tag.endswith("ellipse"):
+        x, y, rx, ry = (float(node.get(k)) for k in ("cx", "cy", "rx", "ry"))
+        return x - rx - pad, y - ry - pad, x + rx + pad, y + ry + pad
+    path = node.get("d", "")
+    if not path or "A" in path or node.get("transform"):
+        return None
+    values = [float(v) for v in re.findall(r"-?[\d.]+(?:[eE][+-]?\d+)?", path)]
+    if not values or len(values) % 2:
+        return None
+    # The control points of the wavy attachment can lie beyond the stroke.
+    if " C" in path and stroke and not node.get("class"):
+        values = values[:2] + values[-2:]
+    xs, ys = values[::2], values[1::2]
+    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+
+
+def _finish_label_svg(svg_text: str, wide: set[str], greek: Dict[str, str], ions: List[str]) -> str:
+    """Limit adjustments to affected labels and overflowing overlays."""
+    root = ET.fromstring(svg_text)
+    boxes = {}
+    for node in root:
+        key = node.get("class")
+        if key and not ions and key not in wide and key not in greek:
+            continue
+        box = _svg_shape_box(node)
+        if box:
+            boxes[node] = box
+    for key, label in greek.items():
+        paths = [p for p in boxes if p.get("class") == key and p.get("d") and p.get("fill")]
+        if len(paths) != len(label):
+            continue
+        for char, path in zip(label, paths):
+            if char.isascii():
+                continue
+            x, y, right, bottom = boxes[path]
+            path.tag = f"{{{_SVG_NAMESPACE}}}text"
+            del path.attrib["d"]
+            path.set("x", str((x + right) / 2))
+            path.set("y", str(bottom))
+            path.set("text-anchor", "middle")
+            path.set("font-family", "sans-serif")
+            path.set("font-size", f"{(bottom - y) * 1.25:.2f}")
+            path.text = char
+
+    moved = False
+    for key in ions:
+        own = [p for p in boxes if p.get("class") == key]
+        if not own:
+            continue
+        xs, ys, xe, ye = zip(*(boxes[p] for p in own))
+        left, top, right, bottom = min(xs), min(ys), max(xe), max(ye)
+        other = [v for p, v in boxes.items() if p.get("class") != key]
+
+        def clear(dx, dy, gap):
+            return all(
+                left + dx > c + gap or right + dx < a - gap or top + dy > d + gap or bottom + dy < b - gap
+                for a, b, c, d in other
+            )
+
+        if clear(0, 0, 1.25):
+            continue
+        # Only the disconnected label may move. Keep bonded groups fixed.
+        step = (bottom - top) / 2
+        for k in range(1, 17):
+            r = k * step
+            offsets = ((-r, 0), (r, 0), (0, -r), (0, r), (-r, -r), (r, -r), (-r, r), (r, r))
+            move = next(((dx, dy) for dx, dy in offsets if clear(dx, dy, 3)), None)
+            if move:
+                dx, dy = move
+                for p in own:
+                    p.set("transform", f"translate({dx} {dy})")
+                    a, b, c, d = boxes[p]
+                    boxes[p] = a + dx, b + dy, c + dx, d + dy
+                moved = True
+                break
+
+    if greek or moved:
+        svg_text = _serialize_svg(root)
+    if boxes:
+        x, y, width, height = map(float, root.get("viewBox").split())
+        xs, ys, xe, ye = zip(*boxes.values())
+        bounds = [min(xs), min(ys), max(xe), max(ye)]
+        if bounds[0] < x or bounds[1] < y or bounds[2] > x + width or bounds[3] > y + height:
+            return _expand_svg_viewbox(svg_text, bounds, pad=3.0)
+    return svg_text
 
 
 def _expand_svg_viewbox(svg_text: str, bounds: List[float], pad: float) -> str:
@@ -1791,7 +2138,6 @@ class _DrawingPatterns:
         + r"(\d+(?:,\d+)*:\S*?)"
         + rf"({Tokens.atom_end}|{Tokens.circ_end}|{Tokens.dummy_end}|{Tokens.ring_end})"
     )
-    trail_pattern = Patterns.trail_pattern
 
 
 class _DrawingTranslator:
@@ -1889,7 +2235,7 @@ class _DrawingTranslator:
             RDLogger.EnableLog("rdApp.*")
         mol = chem_utils.parse_smiles(smi)
         RDLogger.DisableLog("rdApp.*")
-        if mol is None:
+        if mol is None or mol.GetNumAtoms() == 0:
             if error_msg:
                 logger.warning("Invalid SMILES: %s", smi)
             return
@@ -1902,11 +2248,7 @@ class _DrawingTranslator:
 
     @classmethod
     def parse_trailing(cls, trailing: str):
-        matched = re.match(_DrawingPatterns.trail_pattern, trailing)
-        if matched is None:
-            return "", ""
-        content = matched.groupdict()
-        return content.get("groups") or "", content.get("extension") or ""
+        return Translator.parse_trailing(trailing)
 
     @classmethod
     def parse_groups(cls, seq: str) -> List[GroupDesc]:
@@ -1958,7 +2300,7 @@ class _DrawingTranslator:
     def parse_group(
         cls, group: str
     ) -> Optional[Tuple[tuple[int, ...], Dict[TextType, str]]]:
-        items = group.split(":")
+        items = group.split(":", 1) if ":<id>[" in group else group.split(":")
         if len(items) != 2:
             return
         idx, content = items
@@ -2030,7 +2372,7 @@ class _DrawingTranslator:
             assert groups is None, "Excessive group information"
             parsed = cls.parse_caption(caption=mol, return_mol=True)
             if parsed is None:
-                return
+                raise ValueError(f"Invalid SMILES: {mol.partition(Tokens.separator)[0]}")
             mol, groups, extension = parsed
         else:
             raise TypeError(f"Invalid argument type: `{mol.__class__.__name__}`")
@@ -2045,6 +2387,17 @@ class _DrawingTranslator:
         )
         candidate_sgroup_records = _sgroup_records(groups)
         candidate_whole_sru_count = _sru_count(extension)
+        # Preserve drawing-only support for lenient atom labels and Mol inputs.
+        if not extension and "|Sg:" in groups and groups.count("<d>") == 2:
+            atom_label = r"<a>\d+:(?:[^<|]+|<id>\[[^\[\]<>|\s]+\])</a>"
+            marker = re.fullmatch(
+                rf"(?:<d>\d+:<dum></d>|{atom_label})*(\|Sg:[^|]+\|)(?:{atom_label})+",
+                groups,
+            )
+            if marker:
+                owners = [int(idx) for idx in re.findall(r"<[ad]>(\d+):", groups)]
+                if len(owners) == len(set(owners)):
+                    candidate_whole_sru_count = _sru_count(marker.group(1))
         repeat_setting = drawing_config.features.repeat_units
         repeat_units = (
             bool(
@@ -2092,6 +2445,11 @@ class _DrawingTranslator:
         multi_ring_annotations: List[Tuple[tuple[int, ...], str]] = []
         virtual_ring_annotations: List[Tuple[int, str]] = []
         endpoint_balls: Dict[int, str] = {}
+        svg_annotations = drawer_type == "SVG" and write_to is None
+        id_marks = []
+        id_frames = set()
+        free_ions = []
+        wide_labels = set()
         for desc in grp_descriptions:
             i = int(desc.id)
             label = None
@@ -2116,7 +2474,7 @@ class _DrawingTranslator:
                             label = "" if drawing_config.styling.use_modern_symbols else "dum"
                         elif desc.symbol is None:
                             continue
-                        elif desc.is_circle:
+                        elif desc.is_circle and desc.symbol != Tokens.special_id:
                             label = (
                                 desc.symbol
                                 if drawing_config.styling.use_modern_symbols
@@ -2124,6 +2482,22 @@ class _DrawingTranslator:
                             )
                         else:
                             label = _format_group_label(desc)
+                            # A custom display label hides RDKit's formal charge.
+                            charge = atom.GetFormalCharge()
+                            if (
+                                abs(charge) == 1
+                                and desc.symbol != Tokens.special_id
+                                and not desc.multiple
+                                and not desc.prime
+                            ):
+                                sign = "+" if charge > 0 else "-"
+                                if desc.script == sign:
+                                    label = desc.symbol
+                                # An isotope, locant or optical rotation is not a charge.
+                                if label and not re.search(r"<su[bp]>\d*[+−⁺⁻-]</su[bp]>|[+−⁺⁻-]$", label):
+                                    label += f"<sup>{sign}</sup>"
+                                    if not atom.GetDegree():
+                                        free_ions.append(f"atom-{i}")
                 elif desc.symbol == Tokens.special_id:
                     # A non-ball special id is an opaque graphical group label,
                     # independent of the underlying atom element.
@@ -2132,7 +2506,23 @@ class _DrawingTranslator:
                     if desc.symbol is None and desc.multiple is not None:
                         label = f"({atom.GetSymbol()})<sub>{desc.multiple}</sub>"
                 if label is not None:
-                    atom.SetProp("_displayLabel", _safe_draw_label(label))
+                    label = _safe_draw_label(label)
+                    if (
+                        desc.symbol == Tokens.special_id and desc.script and label
+                        and not (desc.prime or desc.multiple)
+                        and (endpoint_balls_enabled or desc.script not in _ENDPOINT_BALL_STYLES)
+                    ):
+                        if desc.script in _ID_ICONS and svg_annotations:
+                            ball_token = label
+                            endpoint_balls[i] = label
+                            label = ""
+                        else:
+                            id_frames.add(f"atom-{i}")
+                    elif id_frames:
+                        id_frames.discard(f"atom-{i}")
+                    if len(label) >= 8 and len(re.sub(r"<[^>]+>", "", label)) >= 8:
+                        wide_labels.add(f"atom-{i}")
+                    atom.SetProp("_displayLabel", label)
                     if ball_token is None:
                         endpoint_balls.pop(i, None)
             elif isinstance(desc.id, RingIndex):
@@ -2149,7 +2539,12 @@ class _DrawingTranslator:
                         or any(not 0 <= ring_idx < n_rings for ring_idx in ring_ids)
                     ):
                         continue
-                if desc.multiple:
+                if (
+                    svg_annotations and desc.symbol == Tokens.special_id
+                    and desc.script and not (desc.prime or desc.multiple)
+                ):
+                    ring_label_text = f"<id>[{desc.script}]"
+                elif desc.multiple:
                     ring_label_text = "("
                     ring_label_text += _safe_draw_label(desc.symbol)
                     if desc.script:
@@ -2192,7 +2587,9 @@ class _DrawingTranslator:
             atom.UpdatePropertyCache()
         mol.RemoveAllConformers()
         params = Chem.rdCoordGen.CoordGenParams()
-        params.minimizerPrecision = params.sketcherBestPrecision
+        params.minimizerPrecision = (
+            params.sketcherQuickPrecision if mol.GetNumAtoms() >= 150 else params.sketcherBestPrecision
+        )
         # Very large chelates can take minutes in CoordGen or produce
         # zero-length bonds. Leave other molecules on the original path.
         use_rdkit = mol.GetNumAtoms() >= 300 and mol.HasSubstructMatch(_DATIVE)
@@ -2249,6 +2646,13 @@ class _DrawingTranslator:
                 offset *= min(1.5, width * 0.15)
                 for index in arm:
                     conf.SetAtomPosition(index, conf.GetAtomPosition(index) + offset)
+
+        nested = {}
+        if (
+            repeat_units and len(candidate_sgroup_records) > 1
+            and not (whole_sru_ports or single_ch2_repeats or virtual_arcs)
+        ):
+            nested = _nested_layout(mol, candidate_sgroup_records)
 
         sandwich = None
         if (
@@ -2367,6 +2771,20 @@ class _DrawingTranslator:
         # renderer treats any resulting red collision glyph as a rejected
         # image-caption pair; it must never be hidden by disabling this warning.
         dopts.flagCloseContactsDist = 3
+        # Reserve one glyph per Greek letter instead of drawing its UTF-8 bytes.
+        greek_labels = {}
+        if drawer_type == "SVG" and not groups.isascii():
+            for atom in mol.GetAtoms():
+                if not atom.HasProp("_displayLabel"):
+                    continue
+                label = atom.GetProp("_displayLabel")
+                if label.isascii():
+                    continue
+                plain = re.sub(r"</?su[bp]>", "", label)
+                slots = re.sub(r"[Α-Ωα-ω]", "?", label)
+                if slots.isascii() and plain.isprintable() and not re.search(r"[<>\s]", plain):
+                    greek_labels[f"atom-{atom.GetIdx()}"] = plain
+                    atom.SetProp("_displayLabel", slots)
         drawer.SetDrawOptions(dopts)
         rdMolDraw2D.PrepareAndDrawMolecule(
             drawer,
@@ -2382,6 +2800,7 @@ class _DrawingTranslator:
         if sandwich:
             _draw_cp_rings(drawer, sandwich)
         ring_bounds: Optional[List[float]] = None
+        check_edges = False
 
         if endpoint_balls:
             conf = mol.GetConformer()
@@ -2389,6 +2808,9 @@ class _DrawingTranslator:
                 try:
                     atom_pos = conf.GetAtomPosition(atom_idx)
                     center = Point2D(atom_pos.x, atom_pos.y)
+                    if token in _ID_ICONS:
+                        id_marks.append((token, center, None, atom_idx))
+                        continue
                     _draw_endpoint_ball(
                         drawer,
                         center,
@@ -2441,14 +2863,16 @@ class _DrawingTranslator:
                         end_x = dummy_pos.x + perp_x * extension_length
                         end_y = dummy_pos.y + perp_y * extension_length
                         wavy_color = (0.0, 0.0, 0.0)
+                        start, end = Point2D(start_x, start_y), Point2D(end_x, end_y)
                         drawer.DrawWavyLine(
-                            Point2D(start_x, start_y),
-                            Point2D(end_x, end_y),
+                            start,
+                            end,
                             wavy_color,
                             wavy_color,
                             nSegments=8,
                             vertOffset=0.08,
                         )
+                        check_edges = check_edges or _at_canvas_edge(drawer, start, end)
                 except Exception as e:
                     logger.debug("Failed to draw wavy line for dummy atom %s: %s", dummy_idx, e)
 
@@ -2464,10 +2888,10 @@ class _DrawingTranslator:
                             drawer.SetColour((0, 0, 0))
                             drawer.SetFillPolys(False)
                             drawer.SetLineWidth(drawing_config.visual.bondLineWidth)
-                            drawer.DrawEllipse(
-                                Point2D(atom_pos.x - r, atom_pos.y - r),
-                                Point2D(atom_pos.x + r, atom_pos.y + r),
-                            )
+                            lower = Point2D(atom_pos.x - r, atom_pos.y - r)
+                            upper = Point2D(atom_pos.x + r, atom_pos.y + r)
+                            drawer.DrawEllipse(lower, upper)
+                            check_edges = check_edges or _at_canvas_edge(drawer, lower, upper)
                         except Exception as e:
                             logger.debug(
                                 "Failed to draw circle for circled R-group at atom %s: %s",
@@ -2513,7 +2937,7 @@ class _DrawingTranslator:
                         drawer.SetColour((0, 0, 0))
                         drawer.SetLineWidth(1)
                         drawer.DrawLine(line_start, line_end)
-                        drawer.DrawString(label_text, label_pt, 1)
+                        _draw_ring_text(drawer, label_text, label_pt, 1, id_marks)
 
                         for pt in (line_start, line_end, label_pt):
                             draw_pt = drawer.GetDrawCoords(pt)
@@ -2611,9 +3035,12 @@ class _DrawingTranslator:
                 if midpoint_distance is None:
                     midpoint_distance = ring_radius
                 extension = drawing_config.styling.ring_connector_extension
+                ring_ball = endpoint_balls_enabled and any(t in _RING_BALL_LABELS for t in label_texts)
+                if ring_ball and repeat_units and candidate_sgroup_records:
+                    extension += _ENDPOINT_BALL_RADIUS
                 total_length = midpoint_distance + extension
                 label_align_outward = False
-                if len(label_texts) > 1:
+                if len(label_texts) > 1 or ring_ball:
                     lead_x, lead_y = _leader_direction(
                         center_x - direction_x,
                         center_y - direction_y,
@@ -2624,6 +3051,7 @@ class _DrawingTranslator:
                         mol,
                         conf,
                         set(ring_atoms),
+                        min_clearance=1.0 if ring_ball else 0.7,
                     )
                     if (
                         abs(lead_x - direction_x) > 1e-9
@@ -2683,9 +3111,10 @@ class _DrawingTranslator:
                                 center_y + label_dir_y * (total_length + label_offset + 1.0),
                             ),
                             label_text,
+                            id_marks,
                         )
                     else:
-                        drawer.DrawString(label_text, label_pt, 1)
+                        _draw_ring_text(drawer, label_text, label_pt, 1, id_marks)
 
                     draw_center = drawer.GetDrawCoords(Point2D(center_x, center_y))
                     draw_label = drawer.GetDrawCoords(label_pt)
@@ -2803,6 +3232,7 @@ class _DrawingTranslator:
                             y2 + label_dir_y * (radius + connector_extension + label_offset + 1.0),
                         ),
                         label_text,
+                        id_marks,
                     )
                     for pt in (outer, label_pt):
                         draw_pt = drawer.GetDrawCoords(pt)
@@ -2819,12 +3249,16 @@ class _DrawingTranslator:
                     ring_bounds = _update_bounds(ring_bounds, text_max_x, text_max_y)
 
         rendered_sgroups: Optional[set[str]] = None
+        shared_ports = {}
         if repeat_units:
             rendered_sgroups = set()
             for body, ports, count in candidate_sgroup_records:
                 repeat_atoms = _sgroup_repeat_atoms(mol, ports)
                 if repeat_atoms is None:
                     continue
+                # Separate local and whole brackets that cut the same terminal bond.
+                if whole_sru_ports and len(ports) == 2:
+                    shared_ports.update({port: 0.2 for port in ports if port in whole_sru_ports})
                 ring_bounds = _draw_sgroup_boundary_parentheses(
                     drawer,
                     mol,
@@ -2835,6 +3269,8 @@ class _DrawingTranslator:
                     ring_bounds,
                     count != "n" or drawing_config.styling.show_default_sru_count,
                     drawing_config.styling.sgroup_bracket_style,
+                    nested.get(body),
+                    port_offsets=shared_ports,
                 )
                 rendered_sgroups.add(body)
 
@@ -2862,7 +3298,8 @@ class _DrawingTranslator:
                 ring_bounds,
                 whole_sru_count != "n"
                 or drawing_config.styling.show_default_sru_count,
-                "round",
+                "square" if shared_ports else "round",
+                port_offsets={port: -shift for port, shift in shared_ports.items()},
             )
 
         if virtual_arcs and not academic_virtual_arcs:
@@ -3071,6 +3508,23 @@ class _DrawingTranslator:
                 if previous_font is not None and hasattr(drawer, "SetFontSize"):
                     drawer.SetFontSize(previous_font)
 
+        svg_marks = []
+        for token, center, align, atom_idx in id_marks:
+            # A ring leader has no endpoint atom. Reuse the atom ball renderer.
+            if endpoint_balls_enabled and token in _ENDPOINT_BALL_STYLES:
+                _draw_endpoint_ball(drawer, center, token, drawing_config.visual.bondLineWidth)
+                continue
+            anchor = drawer.GetDrawCoords(center)
+            size = min(12.0, max(8.0, dopts.fixedFontSize))
+            if atom_idx is not None:
+                # Limit the icon to a third of the bond length next to another icon or a ball.
+                for neighbor in mol.GetAtomWithIdx(atom_idx).GetNeighbors():
+                    j = neighbor.GetIdx()
+                    if j in endpoint_balls:
+                        other = drawer.GetDrawCoords(j)
+                        size = min(size, math.hypot(anchor.x - other.x, anchor.y - other.y) / 3)
+            svg_marks.append((token, anchor.x, anchor.y, align, size))
+
         drawer.FinishDrawing()
         if drawer_type != "SVG":
             if write_to is not None:
@@ -3083,6 +3537,19 @@ class _DrawingTranslator:
             svg_text = _italicize_axial_labels(svg_text, axial_anchors)
         if ring_bounds is not None:
             svg_text = _expand_svg_viewbox(svg_text, ring_bounds, pad=6.0)
+        # Endpoint balls reserve canvas space with unrelated white highlights.
+        if dopts.addAtomIndices or (free_ions and any(i not in endpoint_balls for i in highlight_atoms)):
+            free_ions = []
+        if check_edges or precompat_notes or wide_labels or greek_labels or free_ions:
+            try:
+                svg_text = _finish_label_svg(svg_text, wide_labels, greek_labels, free_ions)
+            except (ET.ParseError, TypeError, ValueError, KeyError, AttributeError):
+                logger.debug("Retaining RDKit output for unexpected SVG layout", exc_info=True)
+        if id_frames or svg_marks:
+            try:
+                svg_text = _decorate_ids(svg_text, id_frames, svg_marks, use_bw_palette)
+            except (ET.ParseError, TypeError, ValueError, KeyError, AttributeError):
+                logger.debug("Retaining RDKit output for unexpected ID layout", exc_info=True)
         return svg_text
 
 
@@ -3153,7 +3620,7 @@ def draw(
         )
     else:
         mol = chem_utils.parse_smiles(smi)
-        if mol is None:
+        if mol is None or mol.GetNumAtoms() == 0:
             raise ValueError(f"Invalid SMILES: {smi}")
         drawing = _DrawingTranslator.reconstruct_mol(
             mol=mol,
