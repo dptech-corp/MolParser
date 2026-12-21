@@ -66,6 +66,7 @@ _ENDPOINT_BALL_STYLES: Dict[
     "brown": ((0.73, 0.55, 0.42), (0.42, 0.25, 0.15)),
 }
 _ENDPOINT_BALL_RADIUS = 0.43
+_RING_BALL_LABELS = {f"<id>[{token}]" for token in _ENDPOINT_BALL_STYLES}
 
 
 class VisualConfig(BaseModel):
@@ -216,6 +217,7 @@ def _leader_direction(
     mol,
     conf,
     skip,
+    min_clearance: float = 0.7,
 ) -> Tuple[float, float]:
     """Unit vector for the label leader.
 
@@ -238,7 +240,7 @@ def _leader_direction(
         return _segment_clearance(start_x, start_y, end_x, end_y, mol, conf, skip)
 
     straight = clearance(base_x, base_y)
-    if straight >= 0.7:
+    if straight >= min_clearance:
         return base_x, base_y
     best_dir = (base_x, base_y)
     best_score = straight
@@ -247,7 +249,7 @@ def _leader_direction(
             angle = base_angle + sign * step * math.radians(15)
             vx, vy = math.cos(angle), math.sin(angle)
             score = clearance(vx, vy)
-            if score >= 0.7:
+            if score >= min_clearance:
                 return vx, vy
             if score > best_score:
                 best_score = score
@@ -289,13 +291,12 @@ _ID_ICONS = {
 def _draw_ring_text(drawer, label, point, align, marks):
     # Some legacy captions place an atom-style <id> on a ring leader.
     if marks is not None and label.startswith("<id>[") and label.endswith("]"):
-        end = drawer.GetDrawCoords(point)
-        marks.append((label[5:-1], end.x, end.y, align))
+        marks.append((label[5:-1], point, align, None))
     else:
         drawer.DrawString(label, point, align)
 
 
-def _decorate_ids(svg, frames, marks, bw, size):
+def _decorate_ids(svg, frames, marks, bw):
     """Box the actual RDKit glyph outlines; only fixed artwork becomes SVG markup."""
     root = ET.fromstring(svg)
     ns = "{" + _SVG_NAMESPACE + "}"
@@ -321,13 +322,13 @@ def _decorate_ids(svg, frames, marks, bw, size):
     boxes = {}
     for el in root:
         key = el.get("class")
-        if key in frames and el.get("d") and (box := _svg_shape_box(el)):
+        if key in frames and (el.get("d") or el.tag == ns + "text") and (box := _svg_shape_box(el)):
             boxes.setdefault(key, []).append(box)
     for glyphs in boxes.values():
         xs, ys, xe, ye = zip(*glyphs)
         frame(min(xs), min(ys), max(xe) - min(xs), max(ye) - min(ys), 0.9 if len(frames) > 1 else 1.4)
 
-    for note, x, y, align in marks:
+    for note, x, y, align, size in marks:
         if note in _ID_ICONS:
             art = _ID_ICONS[note]
             if bw:
@@ -348,7 +349,8 @@ def _decorate_ids(svg, frames, marks, bw, size):
             bounds = _update_bounds(bounds, x - size * 1.2, y - size * 1.2)
             bounds = _update_bounds(bounds, x + size * 1.2, y + size * 1.2)
         else:
-            # The note itself is never parsed as SVG or RDKit markup.
+            # Replace XML-invalid characters only in the free-text payload.
+            note = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", note)
             width = max(1, len(note)) * size * 0.61
             x += {0: -width / 2, 1: 1.0, 2: -width - 1.0}[align]
             frame(x, y - size * 0.5, width, size)
@@ -993,6 +995,7 @@ def _nested_layout(mol: Mol, groups):
     conf = mol.GetConformer()
     old = [complex(x, y) for x, y, _ in conf.GetPositions()]
     new = {}
+    arms = {}
     x = 0.0
     for j, i in enumerate(path):
         if j:
@@ -1009,12 +1012,39 @@ def _nested_layout(mol: Mol, groups):
         if abs(delta) < 1e-6:
             return {}
         rotation = sign * 1j * abs(delta) / delta
+        arms[i] = arm
         seen = set(path + arm)
         for k in arm:
             new[k] = new[i] + (old[k] - old[i]) * rotation
             children = neighbors(k) - seen
             arm.extend(children)
             seen.update(children)
+
+    # All declared cuts lie on the spine. A side chain must clear each
+    # upright bracket, including its caps (0.19) or smaller curved ends.
+    brackets = []
+    for body, ports, _ in groups:
+        for a, b in ports:
+            x1, x2 = new[a].real, new[b].real
+            cut = (x1 + x2) / 2 + (x1 - x2) * offsets[body].get((a, b), 0.0)
+            brackets.append((cut, 1.6 if body in parents else 0.87))
+
+    def crosses(arm):
+        for i in arm:
+            for j in neighbors(i):
+                left, right = sorted((new[i].real, new[j].real))
+                low, high = sorted((new[i].imag, new[j].imag))
+                if any(left - 0.2 <= x <= right + 0.2 and low <= h and high >= -h for x, h in brackets):
+                    return True
+        return False
+
+    for root, arm in arms.items():
+        if crosses(arm):
+            # This layout excludes stereochemistry. Try the opposite bend once.
+            for k in arm:
+                new[k] = complex(2 * new[root].real - new[k].real, new[k].imag)
+            if crosses(arm):
+                return {}
     if len(new) != len(old) or any(abs(p - new[j]) < 0.67 for i, p in new.items() for j in range(i)):
         return {}
     for i, p in new.items():
@@ -1675,14 +1705,7 @@ def _virtual_arc_layout(
 
 def _serialize_svg(root: ET.Element) -> str:
     ET.register_namespace("", _SVG_NAMESPACE)
-    svg_text = ET.tostring(root, encoding="unicode")
-    # ElementTree may still emit ns-prefixed tags if another registration wins.
-    return (
-        svg_text.replace("<ns0:svg", "<svg")
-        .replace("</ns0:svg>", "</svg>")
-        .replace("ns0:", "")
-        .replace(f'xmlns:ns0="{_SVG_NAMESPACE}"', f'xmlns="{_SVG_NAMESPACE}"')
-    )
+    return ET.tostring(root, encoding="unicode")
 
 
 def _italicize_axial_labels(
@@ -1756,6 +1779,9 @@ def _svg_shape_box(node: ET.Element) -> Optional[Tuple[float, float, float, floa
     style = node.get("style", "")
     stroke = re.search(r"stroke-width:([\d.]+)", style)
     pad = float(stroke[1]) / 2 if stroke else 0
+    if node.tag.endswith("}text") and node.get("text-anchor") == "middle" and node.get("font-size"):
+        x, y, em = (float(node.get(k)) for k in ("x", "y", "font-size"))
+        return x - em * 0.55, y - em, x + em * 0.55, y + em * 0.3
     if node.tag.endswith("ellipse"):
         x, y, rx, ry = (float(node.get(k)) for k in ("cx", "cy", "rx", "ry"))
         return x - rx - pad, y - ry - pad, x + rx + pad, y + ry + pad
@@ -2362,9 +2388,9 @@ class _DrawingTranslator:
         # A top-level count can precede atom labels. Never promote a nested
         # marker or infer endpoints for this alternate ordering.
         if not extension and "|Sg:" in groups and groups.count("<d>") == 2:
+            atom_label = r"<a>\d+:(?:[^<|]+|<id>\[[^\[\]<>|\s]+\])</a>"
             marker = re.fullmatch(
-                r"(?:<d>\d+:<dum></d>|<a>\d+:[^<|]+</a>)*"
-                r"(\|Sg:[^|]+\|)(?:<a>\d+:[^<|]+</a>)+",
+                rf"(?:<d>\d+:<dum></d>|{atom_label})*(\|Sg:[^|]+\|)(?:{atom_label})+",
                 groups,
             )
             if marker:
@@ -2447,7 +2473,7 @@ class _DrawingTranslator:
                             label = "" if drawing_config.styling.use_modern_symbols else "dum"
                         elif desc.symbol is None:
                             continue
-                        elif desc.is_circle:
+                        elif desc.is_circle and desc.symbol != Tokens.special_id:
                             label = (
                                 desc.symbol
                                 if drawing_config.styling.use_modern_symbols
@@ -2466,7 +2492,8 @@ class _DrawingTranslator:
                                 sign = "+" if charge > 0 else "-"
                                 if desc.script == sign:
                                     label = desc.symbol
-                                if label and not re.search(r"<sup>|[+−⁺⁻]|^-|-$|<sub>[^<]*-", label):
+                                # An isotope, locant or optical rotation is not a charge.
+                                if label and not re.search(r"<su[bp]>\d*[+−⁺⁻-]</su[bp]>|[+−⁺⁻-]$", label):
                                     label += f"<sup>{sign}</sup>"
                                     if not atom.GetDegree():
                                         free_ions.append(f"atom-{i}")
@@ -2779,8 +2806,7 @@ class _DrawingTranslator:
                     atom_pos = conf.GetAtomPosition(atom_idx)
                     center = Point2D(atom_pos.x, atom_pos.y)
                     if token in _ID_ICONS:
-                        anchor = drawer.GetDrawCoords(center)
-                        id_marks.append((token, anchor.x, anchor.y, None))
+                        id_marks.append((token, center, None, atom_idx))
                         continue
                     _draw_endpoint_ball(
                         drawer,
@@ -3006,9 +3032,12 @@ class _DrawingTranslator:
                 if midpoint_distance is None:
                     midpoint_distance = ring_radius
                 extension = drawing_config.styling.ring_connector_extension
+                ring_ball = endpoint_balls_enabled and any(t in _RING_BALL_LABELS for t in label_texts)
+                if ring_ball and repeat_units and candidate_sgroup_records:
+                    extension += _ENDPOINT_BALL_RADIUS
                 total_length = midpoint_distance + extension
                 label_align_outward = False
-                if len(label_texts) > 1:
+                if len(label_texts) > 1 or ring_ball:
                     lead_x, lead_y = _leader_direction(
                         center_x - direction_x,
                         center_y - direction_y,
@@ -3019,6 +3048,7 @@ class _DrawingTranslator:
                         mol,
                         conf,
                         set(ring_atoms),
+                        min_clearance=1.0 if ring_ball else 0.7,
                     )
                     if (
                         abs(lead_x - direction_x) > 1e-9
@@ -3469,6 +3499,23 @@ class _DrawingTranslator:
                 if previous_font is not None and hasattr(drawer, "SetFontSize"):
                     drawer.SetFontSize(previous_font)
 
+        svg_marks = []
+        for token, center, align, atom_idx in id_marks:
+            # A ring leader has no endpoint atom. Reuse the atom ball renderer.
+            if endpoint_balls_enabled and token in _ENDPOINT_BALL_STYLES:
+                _draw_endpoint_ball(drawer, center, token, drawing_config.visual.bondLineWidth)
+                continue
+            anchor = drawer.GetDrawCoords(center)
+            size = min(12.0, max(8.0, dopts.fixedFontSize))
+            if atom_idx is not None:
+                # Limit the icon to a third of the bond length next to another icon or a ball.
+                for neighbor in mol.GetAtomWithIdx(atom_idx).GetNeighbors():
+                    j = neighbor.GetIdx()
+                    if j in endpoint_balls:
+                        other = drawer.GetDrawCoords(j)
+                        size = min(size, math.hypot(anchor.x - other.x, anchor.y - other.y) / 3)
+            svg_marks.append((token, anchor.x, anchor.y, align, size))
+
         drawer.FinishDrawing()
         if drawer_type != "SVG":
             if write_to is not None:
@@ -3489,10 +3536,9 @@ class _DrawingTranslator:
                 svg_text = _finish_label_svg(svg_text, wide_labels, greek_labels, free_ions)
             except (ET.ParseError, TypeError, ValueError, KeyError, AttributeError):
                 logger.debug("Retaining RDKit output for unexpected SVG layout", exc_info=True)
-        if id_frames or id_marks:
+        if id_frames or svg_marks:
             try:
-                size = min(12.0, max(8.0, dopts.fixedFontSize))
-                svg_text = _decorate_ids(svg_text, id_frames, id_marks, use_bw_palette, size)
+                svg_text = _decorate_ids(svg_text, id_frames, svg_marks, use_bw_palette)
             except (ET.ParseError, TypeError, ValueError, KeyError, AttributeError):
                 logger.debug("Retaining RDKit output for unexpected ID layout", exc_info=True)
         return svg_text
