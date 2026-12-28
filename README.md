@@ -9,6 +9,31 @@ MolParser is a toolkit for **OCSR** (Optical Chemical Structure Recognition) wor
 | `skills/molparser-extended-smiles/` | E-SMILES skills with concise rules and examples for LLM / OCSR agents                                         |
 | `skills/molparser-visual-ocsr/`     | OCSR skills for image / PDF molecule extraction workflows                                                     |
 
+
+## Benchmark Results
+
+- **MolParser 2.1** is available through the commercial API and achieves the highest accuracy on all five benchmarks under both metrics.
+- **MolParser-Mobile-V2** is our default open-source OCSR model used by `MolParser()` for local inference.
+
+| Model | [UniParserBench](https://huggingface.co/datasets/UniParser/UniParserBench-OCSR) | [BioVista](https://huggingface.co/datasets/UniParser/BioVista-OCSR) | [USPTO](https://huggingface.co/datasets/UniParser/USPTO-OCSR-refine) | [WildMol-10k](https://huggingface.co/datasets/UniParser/WildMol-10k-refine) | [WildMol-10k-M](https://huggingface.co/datasets/UniParser/WildMol-10k-Markush-refine) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **[MolParser 2.1](https://github.com/dptech-corp/MolParser#commercial-api)**<br>`Commercial API` | **98.25 / 98.51** | **98.94 / 99.42** | **99.00 / 99.44** | **94.57 / 97.05** | **88.61 / 90.56** |
+| **[MolParser-Mobile-V2](https://huggingface.co/UniParser/MolParser-Mobile-V2)**<br>`Default Free Model` | 87.42 / 89.83 | 92.75 / 95.89 | 92.86 / 95.32 | 81.67 / 89.16 | 66.45 / 70.52 |
+| [MolParser-Mobile](https://huggingface.co/UniParser/MolParser-Mobile) | 85.31 / 87.72 | 89.07 / 93.57 | 84.74 / 86.95 | 77.28 / 84.66 | 65.30 / 69.39 |
+| [MarkushGrapher-2](https://huggingface.co/docling-project/MarkushGrapher-2) | 67.85 / 78.38 | 72.19 / 86.31 | 82.18 / 90.13 | 64.18 / 79.30 | 44.30 / 50.82 |
+| [MolScribe](https://huggingface.co/yujieq/MolScribe) | 64.82 / 70.01 | 49.15 / 52.12 | 91.48 / 93.79 | 63.10 / 69.04 | 19.18 / 20.91 |
+| [MolGrapher](https://huggingface.co/docling-project/MolGrapher) | 38.01 / 51.46 | 25.27 / 36.07 | 67.01 / 84.53 | 34.67 / 47.46 | 1.67 / 2.49 |
+| MiniMax-M4 | 48.95 / 49.56 | 47.34 / 48.61 | 55.75 / 57.86 | 36.21 / 37.80 | 30.45 / 31.92 |
+| Qwen4-Max | 42.84 / 48.79 | 49.15 / 57.35 | 51.49 / 62.01 | 45.50 / 55.16 | 22.43 / 25.34 |
+| Kimi K3.2 Flash | 39.65 / 46.02 | 31.72 / 38.57 | 49.12 / 59.31 | 38.37 / 47.46 | 9.99 / 11.75 |
+| [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 38.21 / 45.66 | 45.75 / 55.21 | 50.25 / 61.73 | 42.61 / 53.44 | 16.49 / 19.59 |
+| [Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) | 37.49 / 43.71 | 33.12 / 40.71 | 45.62 / 54.86 | 40.88 / 51.54 | 10.30 / 12.22 |
+| [GLM-5.4](https://huggingface.co/zai-org/GLM-5.4) | 23.68 / 27.02 | 24.40 / 28.00 | 27.73 / 32.04 | 22.93 / 26.88 | 11.93 / 13.50 |
+
+*All benchmarks are **cleaned and re-annotated with E-SMILES**. The results below use the refined evaluation splits.*
+
+*Each cell reports **Strict / Ignore Stereo** exact-match accuracy (%), with and without stereochemistry, respectively. **Bold scores** indicate the best results.*
+
 ## Installation
 
 ```bash
