@@ -30,7 +30,7 @@ MolParser is a toolkit for **OCSR** (Optical Chemical Structure Recognition) wor
 | [Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) | 37.49 / 43.71 | 33.12 / 40.71 | 45.62 / 54.86 | 40.88 / 51.54 | 10.30 / 12.22 |
 | [GLM-5.4](https://huggingface.co/zai-org/GLM-5.4) | 23.68 / 27.02 | 24.40 / 28.00 | 27.73 / 32.04 | 22.93 / 26.88 | 11.93 / 13.50 |
 
-*All benchmarks are **cleaned and re-annotated with E-SMILES**. The results below use the refined evaluation splits.*
+*All benchmarks are **cleaned and re-annotated with E-SMILES**. The results above use the refined evaluation splits.*
 
 *Each cell reports **Strict / Ignore Stereo** exact-match accuracy (%), with and without stereochemistry, respectively. **Bold scores** indicate the best results.*
 
