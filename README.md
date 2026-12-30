@@ -30,9 +30,19 @@ MolParser is a toolkit for **OCSR** (Optical Chemical Structure Recognition) wor
 | [Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) | 37.49 / 43.71 | 33.12 / 40.71 | 45.62 / 54.86 | 40.88 / 51.54 | 10.30 / 12.22 |
 | [GLM-5.4](https://huggingface.co/zai-org/GLM-5.4) | 23.68 / 27.02 | 24.40 / 28.00 | 27.73 / 32.04 | 22.93 / 26.88 | 11.93 / 13.50 |
 
+- **MolParser 2.1A** is our [MolParser Auditor Agent](https://arxiv.org/pdf/2612.18167) built on the commercial API and achieves the highest accuracy on all five benchmarks under both metrics.
+
+| Model | [UniParserBench](https://huggingface.co/datasets/UniParser/UniParserBench-OCSR) | [BioVista](https://huggingface.co/datasets/UniParser/BioVista-OCSR) | [USPTO](https://huggingface.co/datasets/UniParser/USPTO-OCSR-refine) | [WildMol-10k](https://huggingface.co/datasets/UniParser/WildMol-10k-refine) | [WildMol-10k-M](https://huggingface.co/datasets/UniParser/WildMol-10k-Markush-refine) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| MolParser 2.1 | 98.25 / 98.51 | 98.94 / 99.42 | 99.00 / 99.44 | 94.57 / 97.05 | 88.61 / 90.56 |
+| **MolParser 2.1A** | **99.79 / 99.90** | **99.45 / 99.72** | **99.51 / 99.86** | **96.42 / 98.33** | **94.34 / 95.86** |
+| **Δ** | **+1.54 / +1.39** | **+0.51 / +0.30** | **+0.51 / +0.42** | **+1.85 / +1.28** | **+5.73 / +5.30** |
+
 *All benchmarks are **cleaned and re-annotated with E-SMILES**. The results above use the refined evaluation splits.*
 
 *Each cell reports **Strict / Ignore Stereo** exact-match accuracy (%), with and without stereochemistry, respectively. **Bold scores** indicate the best results.*
+
+
 
 ## Installation
 
