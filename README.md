@@ -22,6 +22,7 @@ MolParser is a toolkit for **OCSR** (Optical Chemical Structure Recognition) wor
 | [MolParser-Mobile](https://huggingface.co/UniParser/MolParser-Mobile) | 85.31 / 87.72 | 89.07 / 93.57 | 84.74 / 86.95 | 77.28 / 84.66 | 65.30 / 69.39 |
 | [DECIMER 3.0 (v3-nc)](https://github.com/Kohulan/DECIMER-Image_Transformer) | 78.43 / 79.35 | 71.64 / 74.50 | 94.28 / 96.44 | 84.80 / 91.00 | 44.10 / 46.68 |
 | [DECIMER 3.0 (v3)](https://github.com/Kohulan/DECIMER-Image_Transformer) | 72.98 / 74.73 | 59.50 / 61.49 | 94.34 / 96.16 | 78.35 / 84.16 | 23.25 / 24.84 |
+| GPT-6.3 Astra | 71.91 / 80.79 | 70.19 / 80.24 | 83.64 / 93.27 | 69.60 / 83.97 | 45.76 / 51.34 |
 | [MarkushGrapher-2](https://huggingface.co/docling-project/MarkushGrapher-2) | 67.85 / 78.38 | 72.19 / 86.31 | 82.18 / 90.13 | 64.18 / 79.30 | 44.30 / 50.82 |
 | [MolScribe](https://huggingface.co/yujieq/MolScribe) | 64.82 / 70.01 | 49.15 / 52.12 | 91.48 / 93.79 | 63.10 / 69.04 | 19.18 / 20.91 |
 | [MolGrapher](https://huggingface.co/docling-project/MolGrapher) | 38.01 / 51.46 | 25.27 / 36.07 | 67.01 / 84.53 | 34.67 / 47.46 | 1.67 / 2.49 |
